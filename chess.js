@@ -70,11 +70,7 @@ let aiThinking = false;
 // aiWorkerPool is -- lets a specific worker's onerror reject only its own
 // in-flight request instead of guessing which request was in flight.
 let pendingAiRejects = [];
-// Latest "progress" message seen from each pool worker during the CURRENT
-// requestAiMove call, indexed the same way aiWorkerPool/pendingAiRejects
-// are. Reset at the start of every requestAiMove so a previous move's
-// stats never bleed into the next one's live readout.
-let latestSearchProgress = [];
+let backgroundPrediction = null;
 // Dedicated worker for the player-turn live-eval feature (runBackgroundEval
 // below) -- deliberately separate from aiWorkerPool so this purely
 // informational analysis, run only to keep the eval bar live while a human
@@ -136,11 +132,7 @@ var lastMove = new Move(((None) | (None) | ((false) ? 32 : 0)), 0, 0, 0, false, 
 
 function createBoard() {
     var board = document.createElement("div");
-    board.style.width = "600px";
-    board.style.height = "600px";
-    board.style.display = "flex";
-    board.style.margin = "0 auto";
-    board.style.flexWrap = "wrap";
+    board.className = "board";
 
     let pos = 56;
 
@@ -148,8 +140,8 @@ function createBoard() {
         for (let rank = 0; rank < 8; rank++) {
             var tile = document.createElement("div");
             tile.setAttribute("id", pos);
-            tile.style.width = "75px";
-            tile.style.height = "75px";
+            tile.style.width = "var(--square)";
+            tile.style.height = "var(--square)";
             tile.style.display = "flex";
             tile.style.justifyContent = "center";
             tile.style.alignItems = "center";
@@ -186,7 +178,7 @@ function createBoard() {
     rankLabels.style.display = "flex";
     rankLabels.style.flexDirection = "column";
     for (let i = 0; i < 8; i++) {
-        var rankLabel = makeLabel("22px", "75px");
+        var rankLabel = makeLabel("22px", "var(--square)");
         rankLabels.appendChild(rankLabel);
         rankLabelEls.push(rankLabel);
     }
@@ -194,7 +186,7 @@ function createBoard() {
     var fileLabels = document.createElement("div");
     fileLabels.style.display = "flex";
     for (let i = 0; i < 8; i++) {
-        var fileLabel = makeLabel("75px", "22px");
+        var fileLabel = makeLabel("var(--square)", "22px");
         fileLabels.appendChild(fileLabel);
         fileLabelEls.push(fileLabel);
     }
@@ -206,7 +198,7 @@ function createBoard() {
     boardAndFiles.appendChild(fileLabels);
 
     var boardWithLabels = document.createElement("div");
-    boardWithLabels.style.display = "flex";
+    boardWithLabels.className = "board-with-labels";
     boardWithLabels.appendChild(rankLabels);
     boardWithLabels.appendChild(boardAndFiles);
 
@@ -231,11 +223,11 @@ function createEvalBar() {
     wrapper.style.display = "flex";
     wrapper.style.flexDirection = "column";
     wrapper.style.alignItems = "center";
-    wrapper.style.marginRight = "12px";
+    wrapper.className = "evaluation";
 
     var bar = document.createElement("div");
     bar.style.width = "34px";
-    bar.style.height = "600px";
+    bar.style.height = "var(--board)";
     bar.style.background = "#3a3a3a";
     bar.style.border = "1px solid #222";
     bar.style.position = "relative";
@@ -325,6 +317,8 @@ function createFlipButton() {
         btn.style.background = "#769656";
     });
     btn.addEventListener("click", function () {
+        removeShowedMove();
+        removeEventListener();
         boardFlipped = !boardFlipped;
         applyBoardOrientation();
         updateBoardLabels();
@@ -1300,204 +1294,129 @@ function squareColor(sq) {
     return (Math.floor(sq / 8) + sq % 8) % 2;
 }
 
-function checkInsufficientMaterial() {
-    var whitePieces = [];
-    var blackPieces = [];
-    for (var i = 0; i < 64; i++) {
-        if (((boardPosition[i]) & 24) == White && ((boardPosition[i]) & 7) != None) {
-            whitePieces.push({ type: ((boardPosition[i]) & 7), sq: i });
-        } else if (((boardPosition[i]) & 24) == Black && ((boardPosition[i]) & 7) != None) {
-            blackPieces.push({ type: ((boardPosition[i]) & 7), sq: i });
-        }
+// Shared by the real game and hypothetical positions in the search.
+function checkInsufficientMaterial(board = boardPosition) {
+    const bb = syncBitboards(board);
+    const w = bb.piece[White], b = bb.piece[Black];
+    if (!isZero64(w[Pawn]) || !isZero64(b[Pawn]) || !isZero64(w[Rook]) ||
+        !isZero64(b[Rook]) || !isZero64(w[Queen]) || !isZero64(b[Queen])) return false;
+    const bishops = or64(w[Bishop], b[Bishop]);
+    const knights = or64(w[Knight], b[Knight]);
+    if (!isZero64(knights)) {
+        return isZero64(bishops) && countBits32(knights.lo) + countBits32(knights.hi) === 1;
     }
-    // K vs K
-    if (whitePieces.length == 1 && blackPieces.length == 1) return true;
-    // K+minor vs K
-    if (whitePieces.length == 2 && blackPieces.length == 1) {
-        var minor = whitePieces.find(function (p) { return p.type != King; });
-        if (minor.type == Bishop || minor.type == Knight) return true;
-    }
-    if (blackPieces.length == 2 && whitePieces.length == 1) {
-        var minor = blackPieces.find(function (p) { return p.type != King; });
-        if (minor.type == Bishop || minor.type == Knight) return true;
-    }
-    // K+B vs K+B same square color
-    if (whitePieces.length == 2 && blackPieces.length == 2) {
-        var wb = whitePieces.find(function (p) { return p.type == Bishop; });
-        var bb = blackPieces.find(function (p) { return p.type == Bishop; });
-        if (wb && bb && squareColor(wb.sq) === squareColor(bb.sq)) return true;
-    }
-    return false;
+    // The checkerboard pattern repeats in both 32-bit halves.
+    const squares = bishops.lo | bishops.hi;
+    return !(squares & 0x55aa55aa) || !(squares & 0xaa55aa55);
 }
 
-// Root-splitting parallel search: book moves are checked directly here
-// (instant, no worker needed); otherwise the full legal root-move list is
-// generated once (main thread) and split round-robin across the worker
-// pool, so each worker gets a representative mix of promising/weak moves
-// rather than one worker getting every competitive candidate. Each worker
-// runs its own full independent search (playAi2 with options.rootMoveSubset,
-// ai.js) against a shared wall-clock deadline; once all respond, the best
-// result is picked from the SIDE-TO-MOVE'S perspective -- lastSearchScore is
-// always normalized to White's perspective (see ai.js), so this must take
-// the max when White is to move but the min when Black is, never a raw
-// cross-worker max.
-// Dispatches one round of root-move-subset searches, one message per
-// non-empty subset, to the matching pool worker -- exactly the request
-// shape/wiring requestAiMove always used before it could dispatch more than
-// one round. pendingAiRejects/worker.onerror are set up once per worker at
-// pool-creation time (see the aiWorkerPool loop below) and already tolerate
-// being paired with any number of requests to the same worker over time, so
-// nothing new is needed there for a second round.
-function dispatchSearchRound(subsets, deadline, hardDeadline) {
-    const requests = [];
-    for (let i = 0; i < subsets.length; i++) {
-        if (subsets[i].length === 0) continue;
-        const worker = aiWorkerPool[i];
-        requests.push(
-            new Promise((resolve, reject) => {
-                pendingAiRejects[i] = reject;
-                worker.onmessage = function (e) {
-                    // A "progress" message is one of possibly several
-                    // per-depth ticks this worker sends before its actual
-                    // result -- forward it and keep waiting; only a "done"
-                    // message is the one this promise should resolve on.
-                    if (e.data.type === "progress") {
-                        handleWorkerProgress(i, e.data);
-                        return;
-                    }
-                    pendingAiRejects[i] = null;
-                    resolve(e.data);
-                };
-                worker.postMessage({
-                    boardPosition, whiteToMove, lastMove, WhiteKingPos, BlackKingPos, pieceCount, positionHistory,
-                    rootMoveSubset: subsets[i], deadline, hardDeadline,
-                });
-            })
-        );
+// A decision uses the best move across ALL root subsets at the same depth.
+// Scores are in pawns. Require a steady move and evaluation before saving time.
+function searchTiming(history, baseMs, maxMs, prediction) {
+    const current = history.at(-1);
+    const { move, score, depth, elapsed } = current;
+    if (Math.abs(score) > MATE_THRESHOLD) return { stop: "mate" };
+    if (elapsed >= maxMs || depth >= 40) return { stop: "limit" };
+    const previous = history.at(-2);
+    const earlier = history.at(-3);
+    if (!earlier || depth < 5) return { deadline: baseMs };
+
+    const agrees = entry => moveEquals(entry.move, move) && Math.abs(entry.score - score) <= 0.30;
+    const predicted = prediction && moveEquals(prediction.reply, move) &&
+        Math.abs(prediction.score - score) <= 0.35 && prediction.depth >= depth;
+    const stable = agrees(previous) && (predicted || (depth >= 6 && agrees(earlier)));
+    const duration = elapsed - previous.elapsed;
+    const growth = duration / Math.max(1, previous.elapsed - earlier.elapsed);
+    const nextMs = duration * Math.max(1.5, Math.min(5, growth));
+    if (stable && elapsed >= baseMs * (predicted ? 0.12 : 0.25)) {
+        return { stop: predicted ? "prediction confirmed" : "stable" };
     }
-    return Promise.all(requests);
+    const unsettled = !moveEquals(move, previous.move) || Math.abs(score - previous.score) > 0.4;
+    const budget = unsettled && elapsed + nextMs >= baseMs ? maxMs : baseMs;
+    if (elapsed >= budget) return { stop: "budget" };
+    // Avoid an iteration unlikely to finish. A short, noisy timing sample
+    // alone must never end a search in the first half of its budget.
+    if (elapsed >= budget * 0.5 && elapsed + nextMs > budget * 1.15) {
+        return { stop: "next depth unlikely" };
+    }
+    return { deadline: budget };
 }
 
-// Reduces one round's per-worker results down to a single best move, by
-// whichever worker saw the best score oriented to the side to move --
-// exactly today's reduction, just reusable across as many rounds as
-// requestAiMove ends up dispatching.
-function pickBestResult(results) {
-    let best = null;
-    let bestOriented = -Infinity;
-    let maxTimeMs = 0;
-    // Root-splitting: each worker searched a disjoint slice of the root
-    // move list to its own full depth, so the total work behind this move
-    // is the SUM across the pool, not just whichever worker's slice
-    // happened to contain the best move.
-    let totalNodes = 0;
-    for (const r of results) {
-        if (r.lastSearchTimeMs > maxTimeMs) maxTimeMs = r.lastSearchTimeMs;
-        totalNodes += r.lastSearchNodes || 0;
-        if (!r.move) continue;
-        const oriented = whiteToMove ? r.lastSearchScore : -r.lastSearchScore;
-        if (best === null || oriented > bestOriented) {
-            best = r;
-            bestOriented = oriented;
-        }
-    }
-    if (best === null) {
-        return { move: null, lastSearchDepth: 0, lastSearchScore: null, lastSearchTimeMs: maxTimeMs, lastSearchNodes: totalNodes };
-    }
-    return { move: best.move, lastSearchDepth: best.lastSearchDepth, lastSearchScore: best.lastSearchScore, lastSearchTimeMs: maxTimeMs, lastSearchNodes: totalNodes };
-}
-
-// Below this much remaining room before the hard ceiling, a second round
-// couldn't get meaningfully deeper than the first before hitting the same
-// wall again -- not worth the round-trip.
-const MIN_EXTENSION_MS = 500;
-
-function requestAiMove() {
-    const bookMove = getBookMove(boardPosition, whiteToMove, lastMove, WhiteKingPos, BlackKingPos);
-    if (bookMove) {
-        return Promise.resolve({ move: bookMove, lastSearchDepth: 0, lastSearchScore: null, lastSearchTimeMs: 0, lastSearchNodes: 0 });
-    }
-
-    const color = whiteToMove ? Black : White;
-    const rootMoves = sortMoves(
-        getAllMoves(whiteToMove, boardPosition, lastMove, WhiteKingPos, BlackKingPos),
-        boardPosition,
-        color,
-        null
-    );
-
-    // Exactly one legal move -- nothing to compare it against, so there's
-    // nothing a search could change about the decision. playAi2's own
-    // analogous shortcut (ai.js: `!usingSubset && rootMoves.length <= 1`)
-    // never fires in real play, since every dispatch below always hands a
-    // rootMoveSubset to every worker -- this is the orchestrator-level
-    // equivalent, same shape as the book-move check just above.
-    if (rootMoves.length === 1) {
-        return Promise.resolve({ move: rootMoves[0], lastSearchDepth: 0, lastSearchScore: null, lastSearchTimeMs: 0, lastSearchNodes: 0 });
-    }
-
-    const workerCount = aiWorkerPool.length;
-    const subsets = [];
-    for (let i = 0; i < workerCount; i++) subsets.push([]);
-    for (let i = 0; i < rootMoves.length; i++) subsets[i % workerCount].push(rootMoves[i]);
-
-    const requestStart = Date.now();
-    const deadline = requestStart + AI_BASE_TIME_MS;
-    const hardDeadline = requestStart + AI_MAX_TIME_MS;
-
-    // Fresh live-readout state for this move -- otherwise the first tick
-    // to arrive would be merged against whichever workers' slots still held
-    // the PREVIOUS move's final ticks. The panel itself is left showing
-    // whatever it already had (the last move's stats, or "Engine idle")
-    // until the first real tick below overwrites it.
-    latestSearchProgress = [];
-
-    // Each playAi2() call times itself from its OWN call-local
-    // searchStartTime (ai.js), so a worker's reported lastSearchTimeMs only
-    // ever reflects that one call's own duration -- for a round-2 dispatch,
-    // that's just round 2's stretch of time, not the cumulative wait since
-    // this function was first called. Overriding it here with the true
-    // elapsed time since requestStart, at whichever round actually produces
-    // the final answer, is what the UI (chess.js's playAiTurn -> ai.js's
-    // updateSearchInfo) should be showing the user.
-    function finalizeResult(result) {
-        result.lastSearchTimeMs = Date.now() - requestStart;
-        return result;
-    }
-
-    return dispatchSearchRound(subsets, deadline, hardDeadline).then((round1Results) => {
-        const unstable = round1Results.some((r) => r && r.lastSearchUnstable);
-        const remaining = hardDeadline - Date.now();
-        if (!unstable || remaining < MIN_EXTENSION_MS) {
-            return finalizeResult(pickBestResult(round1Results));
-        }
-        // The position looked unsettled somewhere in the pool right as
-        // workers hit their base budget -- give everyone (same subsets, so
-        // each keeps building on its own now-warm transposition table
-        // instead of having its progress reshuffled to a different worker)
-        // the rest of the room up to AI_MAX_TIME_MS before actually
-        // committing to a move. This is the orchestrator-level replacement
-        // for playAi2's own per-worker instability extension, which never
-        // fires here since every dispatch always provides a
-        // rootMoveSubset -- see playAi2's `!usingSubset` gate on that logic
-        // and lastSearchUnstable's unconditional counterpart.
-        return dispatchSearchRound(subsets, hardDeadline, hardDeadline).then(pickBestResult).then(finalizeResult);
+function workerStep(index, message) {
+    const worker = aiWorkerPool[index];
+    return new Promise((resolve, reject) => {
+        pendingAiRejects[index] = reject;
+        worker.onmessage = ({ data }) => {
+            pendingAiRejects[index] = null;
+            resolve(data);
+        };
+        worker.postMessage(message);
     });
+}
+
+async function requestAiMove(prediction = null) {
+    const quick = move => ({ move, lastSearchDepth: 0, lastSearchScore: null, lastSearchTimeMs: 0, lastSearchNodes: 0 });
+    const book = getBookMove(boardPosition, whiteToMove, lastMove, WhiteKingPos, BlackKingPos);
+    if (book) return quick(book);
+    const moves = sortMoves(getAllMoves(whiteToMove, boardPosition, lastMove, WhiteKingPos, BlackKingPos),
+        boardPosition, whiteToMove ? Black : White, null);
+    if (moves.length <= 1) return quick(moves[0] || null);
+
+    // Use a prediction only as a legal ordering hint. It can never replace
+    // the fresh comparison of all moves against the actual game position.
+    const hint = prediction ? moves.findIndex(m => moveEquals(m, prediction.reply)) : -1;
+    if (hint > 0) moves.unshift(moves.splice(hint, 1)[0]);
+    const count = Math.min(moves.length, aiWorkerPool.length);
+    if (!count) throw Error("No search workers available");
+    const subsets = Array.from({ length: count }, () => []);
+    moves.forEach((move, i) => subsets[i % count].push(move));
+
+    const started = Date.now();
+    const baseMs = AI_BASE_TIME_MS, maxMs = AI_MAX_TIME_MS;
+    const history = [];
+    let deadline = started + baseMs;
+    let best = quick(moves[0]);
+    try {
+        while (true) {
+            const ticks = await Promise.all(subsets.map((rootMoveSubset, i) => workerStep(i,
+                history.length ? { type: "continue", deadline } : {
+                    boardPosition, whiteToMove, lastMove, WhiteKingPos, BlackKingPos, pieceCount,
+                    positionHistory, rootMoveSubset, deadline, hardDeadline: started + maxMs,
+                })));
+            const elapsed = Date.now() - started;
+            const nodes = ticks.reduce((sum, t) => sum + t.nodes, 0);
+            if (ticks.some(t => t.type !== "depth" || t.depth !== history.length + 1)) {
+                return { ...best, lastSearchTimeMs: elapsed, lastSearchNodes: nodes, reason: "deadline" };
+            }
+            const leader = ticks.reduce((a,b) => (whiteToMove ? b.score > a.score : b.score < a.score) ? b : a);
+            best = { move: leader.move, lastSearchDepth: leader.depth, lastSearchScore: leader.score,
+                lastSearchNodes: nodes, lastSearchTimeMs: elapsed };
+            renderEngineLiveInfo(leader, nodes);
+            history.push({ ...leader, elapsed });
+            const decision = searchTiming(history, baseMs, maxMs, prediction);
+            if (decision.stop) return { ...best, reason: decision.stop };
+            deadline = started + decision.deadline;
+        }
+    } finally {
+        for (let i = 0; i < count; i++) aiWorkerPool[i].postMessage({ type: "stop" });
+    }
 }
 
 // Shared by every AI-turn trigger point (movePiece's own two branches,
 // playAsBlack's opening move, AivsAi's loop). Resets aiThinking even if the
 // worker errors -- without this, an uncaught worker exception would leave
 // aiThinking stuck true forever, permanently freezing board input.
-async function playAiTurn() {
+async function playAiTurn(prediction = null) {
     aiThinking = true;
+    setUndoEnabled(false);
     try {
-        const result = await requestAiMove();
+        const result = await requestAiMove(prediction);
         lastSearchDepth = result.lastSearchDepth;
         lastSearchScore = result.lastSearchScore;
         lastSearchTimeMs = result.lastSearchTimeMs;
         lastSearchNodes = result.lastSearchNodes;
         updateSearchInfo();
+        if (searchInfoLabel && result.reason) searchInfoLabel.textContent += "  ?  " + result.reason;
         updateEvalBar(lastSearchScore);
         aiThinking = false;
         // The final depth/eval/nodes this move reached is already covered by
@@ -1512,6 +1431,7 @@ async function playAiTurn() {
         aiThinking = false;
         if (engineLiveInfoPanel) engineLiveInfoPanel.textContent = "Engine idle";
         console.error("AI move request failed:", err);
+        showGameOver("The engine stopped. Start a new game to try again.");
     }
 }
 
@@ -1519,20 +1439,12 @@ function isPlayerTurn() {
     return (playAsW && whiteToMove) || (playAsB && !whiteToMove);
 }
 
-// Throws away whatever background-eval analysis is currently running (if
-// any) by terminating its worker and replacing it with a fresh one, rather
-// than trying to reuse it -- a worker can't be interrupted mid-search any
-// other way (playAi2 is one long synchronous call with no point where it
-// polls for a cancel signal), and this worker's only state (its
-// transposition table, killer moves) is cheap to lose given it's a
-// supplementary display feature, not the real move search. Called whenever
-// the position is about to change (movePiece, restoreSnapshot) so a
-// still-running analysis of the OLD position can never land a progress
-// tick after the board's already moved on.
+// Cancel the old position and discard its prediction on moves and undo.
 function cancelBackgroundEval() {
+    backgroundPrediction = null;
     if (!backgroundEvalWorker) return;
     backgroundEvalWorker.terminate();
-    backgroundEvalWorker = new Worker("ai-worker.js");
+    backgroundEvalWorker = null;
 }
 
 // Keeps the eval bar (and the sidebar's depth/nodes readout) live while a
@@ -1543,10 +1455,13 @@ function cancelBackgroundEval() {
 // reads depth/score/nodes off each tick, so the player can't see what the
 // engine would play before they've committed to their own move.
 function runBackgroundEval() {
-    if (!backgroundEvalWorker || !isPlayerTurn() || gameOver) return;
+    if (backgroundEvalWorker || !isPlayerTurn() || gameOver) return;
+    backgroundEvalWorker = new Worker("ai-worker.js");
     const deadline = Date.now() + BACKGROUND_EVAL_MAX_MS;
     backgroundEvalWorker.onmessage = function (e) {
-        if (e.data.type === "progress") renderBackgroundEvalProgress(e.data);
+        if (this !== backgroundEvalWorker || e.data.type !== "progress") return;
+        backgroundPrediction = e.data.reply ? e.data : null;
+        renderBackgroundEvalProgress(e.data);
     };
     backgroundEvalWorker.postMessage({
         boardPosition, whiteToMove, lastMove, WhiteKingPos, BlackKingPos, pieceCount, positionHistory,
@@ -1648,47 +1563,9 @@ function renderMoveHistory() {
     moveHistoryPanel.scrollTop = moveHistoryPanel.scrollHeight;
 }
 
-// Called with each pool worker's latest depth/eval/nodes/move tick as it
-// arrives (see dispatchSearchRound's onmessage branch below). Just records
-// it and re-renders -- cheap enough (a handful of ticks per second, at
-// most) to do on every message rather than throttling.
-function handleWorkerProgress(workerIndex, data) {
-    latestSearchProgress[workerIndex] = data;
-    renderEngineLiveInfo();
-}
-
-// Merges every pool worker's latest tick into one live readout. Root-
-// splitting (requestAiMove) means no single worker holds "the" line, only
-// whichever slice currently looks best for the side to move -- same
-// side-to-move-oriented comparison pickBestResult uses for final results,
-// just applied to in-progress ticks instead of finished searches. Node
-// counts, on the other hand, sum across the whole pool: every worker is
-// doing real work on its own slice of the root moves.
-function renderEngineLiveInfo() {
+function renderEngineLiveInfo(best, totalNodes) {
     if (!engineLiveInfoPanel) return;
-    const ticks = latestSearchProgress.filter(Boolean);
-    if (ticks.length === 0) return;
-
-    let best = null;
-    let bestOriented = -Infinity;
-    let totalNodes = 0;
-    let maxDepth = 0;
-    for (const t of ticks) {
-        totalNodes += t.nodes || 0;
-        if (t.depth > maxDepth) maxDepth = t.depth;
-        if (!t.move) continue;
-        const oriented = whiteToMove ? t.score : -t.score;
-        if (best === null || oriented > bestOriented) {
-            best = t;
-            bestOriented = oriented;
-        }
-    }
-    if (!best) return;
-
-    // Drives the eval bar itself off the same in-progress tick, instead of
-    // only updating it once the whole search finishes (playAiTurn) -- the
-    // eval bar is now the sole place the score itself is shown, so the text
-    // readout below no longer repeats it.
+    const depth = best.depth;
     updateEvalBar(best.score);
 
     const pieceLetter = SAN_PIECE_LETTERS[(best.move.piece) & 7] || "";
@@ -1696,7 +1573,7 @@ function renderEngineLiveInfo() {
     const moveStr = pieceLetter + sqName(best.move.pos) + "-" + sqName(best.move.posTo) + promoSuffix;
     // Exactly 2 lines, matching .engine-live-info's fixed 2-line height --
     // depth+move on the first, nodes on the second.
-    engineLiveInfoPanel.textContent = "Depth " + maxDepth + "  ·  " + moveStr + "\n" + totalNodes.toLocaleString() + " nodes";
+    engineLiveInfoPanel.textContent = "Depth " + depth + "  ·  " + moveStr + "\n" + totalNodes.toLocaleString() + " nodes";
 }
 
 function setEvalBarVisible(visible) {
@@ -1741,13 +1618,15 @@ function createThinkTimeControl() {
     row.className = "sidebar-setting-row think-time-row";
 
     const label = document.createElement("label");
-    label.textContent = "Think time (s)";
+    label.textContent = "Base think time (s)";
+    row.title = "The engine can move early or take up to twice this time in unsettled positions.";
     label.htmlFor = "thinkTimeInput";
     row.appendChild(label);
 
     const input = document.createElement("input");
     input.type = "number";
     input.id = "thinkTimeInput";
+    input.title = row.title;
     input.min = "1";
     input.max = "30";
     input.step = "1";
@@ -1757,15 +1636,7 @@ function createThinkTimeControl() {
     });
     row.appendChild(input);
 
-    // AI_BASE_TIME_MS lives in ai.js, which -- per every page's <script> tag
-    // order (chess.js, bitboard.js, ai.js, getcapture.js) -- hasn't loaded
-    // yet while chess.js's own top-level DOM setup (the `typeof document
-    // !== "undefined"` block below) is still running. Reading it directly
-    // here would throw a ReferenceError mid-setup, aborting everything after
-    // it in that block -- including the worker-pool creation loop just below
-    // -- exactly the same reason positionHistory's seeding at the bottom of
-    // this file already defers to the "load" event instead of reading
-    // computeHash's dependencies directly inline.
+    // ai.js loads after the board is created.
     window.addEventListener("load", function () {
         input.value = String(AI_BASE_TIME_MS / 1000);
     });
@@ -1803,6 +1674,10 @@ function createMoveHistoryPanel() {
     // moving it here, instead of appending it to #container, is what puts
     // Flip Board/Undo in this sidebar instead of their own full-width row.
     column.appendChild(buttonRow);
+    const home = document.createElement("a");
+    home.href = "./index.html";
+    home.textContent = "Main menu";
+    column.appendChild(home);
 }
 
 async function movePiece(move) {
@@ -1811,6 +1686,8 @@ async function movePiece(move) {
     // running (see runBackgroundEval) is of a position that's a ply out of
     // date the instant this returns, whether this call is applying the
     // human's own move or the AI's reply.
+    const prediction = isPlayerTurn() && backgroundPrediction && moveEquals(backgroundPrediction.move, move)
+        ? backgroundPrediction : null;
     cancelBackgroundEval();
     undoStack.push({
         boardPosition: boardPosition.slice(),
@@ -1823,7 +1700,6 @@ async function movePiece(move) {
         positionHistory: new Map(positionHistory),
         moveCntr: moveCntr,
     });
-    setUndoEnabled(true);
     // Full legal move list for the moving side, BEFORE the move is applied
     // -- needed for SAN disambiguation (moveToSAN below), which has to
     // know what else could have reached this same destination.
@@ -1862,6 +1738,7 @@ async function movePiece(move) {
         whiteToMove = true;
     }
     lastMove = move;
+    setUndoEnabled(isPlayerTurn() && undoStack.length >= 2);
     if (((move.piece) & 7) == King) {
         if (((move.piece) & 24) == Black) {
             BlackKingPos = move.posTo;
@@ -1895,7 +1772,18 @@ async function movePiece(move) {
         tileTo.classList.add("lightClicked2");
     }
     showPiece(boardPosition);
-    await sleep(10);
+
+    // Checkmate / stalemate: legalMoves/givesCheck already computed above
+    // (for the SAN suffix) and reused here rather than recomputed.
+    if (legalMoves.length === 0) {
+        if (givesCheck) {
+            showGameOver("Checkmate — " + (whiteToMove ? "Black" : "White") + " wins!");
+        } else {
+            showGameOver("Stalemate — Draw");
+        }
+        return;
+    }
+
 
     // Half-move clock: reset on any pawn move or capture, else increment
     if (((move.piece) & 7) === Pawn || ((move.attPiece) & 7) !== None || move.isEnp) {
@@ -1911,7 +1799,7 @@ async function movePiece(move) {
     }
 
     // Threefold repetition — uses the Zobrist hash already computed for the TT
-    var posHash = computeHash(boardPosition, whiteToMove);
+    var posHash = computeHash(boardPosition, whiteToMove, lastMove);
     var repCount = (positionHistory.get(posHash) || 0) + 1;
     positionHistory.set(posHash, repCount);
     if (repCount >= 3) {
@@ -1925,22 +1813,9 @@ async function movePiece(move) {
         return;
     }
 
-    // Checkmate / stalemate: legalMoves/givesCheck already computed above
-    // (for the SAN suffix) and reused here rather than recomputed.
-    if (legalMoves.length === 0) {
-        if (givesCheck) {
-            showGameOver("Checkmate — " + (whiteToMove ? "Black" : "White") + " wins!");
-        } else {
-            showGameOver("Stalemate — Draw");
-        }
-        return;
-    }
-
     moveCntr++;
-    if (playAsW && !whiteToMove) {
-        await playAiTurn();
-    } else if (playAsB && whiteToMove) {
-        await playAiTurn();
+    if ((playAsW && !whiteToMove) || (playAsB && whiteToMove)) {
+        await playAiTurn(prediction);
     } else {
         // Genuinely the human's turn again -- either this call just applied
         // the AI's own reply (reached via the recursive movePiece call
@@ -1962,19 +1837,9 @@ async function movePiece(move) {
 }
 
 function undoMove() {
-    if (aiThinking || undoStack.length === 0) return;
-    // A player's move is always immediately followed by the AI's reply --
-    // movePiece awaits playAiTurn to completion before control ever returns
-    // to the UI -- so whenever this button is actually clickable, the top
-    // of the stack is normally the AI's just-played reply, with the
-    // position right before the player's own move sitting one entry
-    // beneath it. Discard the top one and restore the one under it, so
-    // Undo takes back the whole exchange and lands back on the player's
-    // turn, rather than on the single ply where the AI just hasn't
-    // answered yet. The one leftover case (a single entry) is the AI's own
-    // opening move in a playAsBlack game, before the player has moved at
-    // all -- restoring that just resets to the starting position.
-    if (undoStack.length >= 2) undoStack.pop();
+    // Only undo a completed human move and reply. Black keeps White's opener.
+    if (aiThinking || !isPlayerTurn() || undoStack.length < 2) return;
+    undoStack.pop();
     restoreSnapshot(undoStack.pop());
 }
 
@@ -2003,7 +1868,7 @@ function restoreSnapshot(snap) {
     removeEventListener();
     nextMoves = [];
     showPiece(boardPosition);
-    setUndoEnabled(undoStack.length > 0);
+    setUndoEnabled(undoStack.length >= 2);
     // moveHistorySAN grows in exact lockstep with undoStack (see its
     // declaration) -- truncating to the same length undoes the same moves.
     moveHistorySAN.length = undoStack.length;
@@ -2026,166 +1891,35 @@ function restoreSnapshot(snap) {
 }
 
 function showedMoveClicked(e) {
-    if (gameOver || aiThinking) return;
-    if (e.button == 0) {
-        let moveIndex = this.getAttribute("moveindex");
-        let move = nextMoves[moveIndex];
-        if (move.isPromoted == true) {
-            if (fileAt(move.posTo) == 8) {
-                let tileTo = document.getElementById(move.posTo);
-                let menu = document.createElement("div");
-                let btnQueen = document.createElement("div");
-                btnQueen.classList.add("WhiteQueenMenu");
-                btnQueen.style.width = "75px";
-                btnQueen.style.height = "75px";
-                btnQueen.addEventListener("mousedown", function (e) {
-                    if (e.button == 0) {
-                        move.promotedTo = ((White) | (Queen) | ((false) ? 32 : 0));
-                        movePiece(move);
-                    }
-                });
-                let btnKnight = document.createElement("div");
-                btnKnight.classList.add("WhiteKnightMenu");
-                btnKnight.style.width = "75px";
-                btnKnight.style.height = "75px";
-                btnKnight.addEventListener("mousedown", function (e) {
-                    if (e.button == 0) {
-                        move.promotedTo = ((White) | (Knight) | ((false) ? 32 : 0));
-                        movePiece(move);
-                    }
-                });
-                let btnBishop = document.createElement("div");
-                btnBishop.classList.add("WhiteBishopMenu");
-                btnBishop.style.width = "75px";
-                btnBishop.style.height = "75px";
-                btnBishop.addEventListener("mousedown", function (e) {
-                    if (e.button == 0) {
-                        move.promotedTo = ((White) | (Bishop) | ((false) ? 32 : 0));
-                        movePiece(move);
-                    }
-                });
-                let btnRook = document.createElement("div");
-                btnRook.classList.add("WhiteRookMenu");
-                btnRook.style.width = "75px";
-                btnRook.style.height = "75px";
-                btnRook.addEventListener("mousedown", function (e) {
-                    if (e.button == 0) {
-                        move.promotedTo = ((White) | (Rook) | ((false) ? 32 : 0));
-                        movePiece(move);
-                    }
-                });
-                let btnClose = document.createElement("div");
-                btnClose.style.width = "75px";
-                btnClose.style.height = "50px";
-                btnClose.style.display = "flex";
-                btnClose.style.background = "#fff";
-                btnClose.style.fontSize = "30px";
-                btnClose.style.justifyContent = "center";
-                btnClose.style.alignItems = "center";
-                btnClose.style.cursor = "pointer";
-                btnClose.innerHTML = "&#10006;";
-                btnClose.addEventListener("mousedown", function (e) {
-                    if (e.button == 0) {
-                        while (tileTo.hasChildNodes()) {
-                            tileTo.removeChild(tileTo.children[0]);
-                        }
-                    }
-                });
-                menu.style.width = "75px";
-                menu.style.height = "450px";
-                menu.style.display = "flex";
-                menu.style.flexWrap = "wrap";
-                menu.style.justifyContent = "center";
-                menu.style.background = "#fff";
-                menu.style.position = "absolute";
-                menu.style.zIndex = "1";
-                menu.style.top = "0";
-                menu.appendChild(btnQueen);
-                menu.appendChild(btnKnight);
-                menu.appendChild(btnRook);
-                menu.appendChild(btnBishop);
-                menu.appendChild(btnClose);
-                tileTo.appendChild(menu);
-            } else if (fileAt(move.posTo) == 1) {
-                let tileTo = document.getElementById(move.posTo);
-                let menu = document.createElement("div");
-                let btnQueen = document.createElement("div");
-                btnQueen.classList.add("BlackQueenMenu");
-                btnQueen.style.width = "75px";
-                btnQueen.style.height = "75px";
-                btnQueen.addEventListener("mousedown", function (e) {
-                    if (e.button == 0) {
-                        move.promotedTo = ((Black) | (Queen) | ((false) ? 32 : 0));
-                        movePiece(move);
-                    }
-                });
-                let btnKnight = document.createElement("div");
-                btnKnight.classList.add("BlackKnightMenu");
-                btnKnight.style.width = "75px";
-                btnKnight.style.height = "75px";
-                btnKnight.addEventListener("mousedown", function (e) {
-                    if (e.button == 0) {
-                        move.promotedTo = ((Black) | (Knight) | ((false) ? 32 : 0));
-                        movePiece(move);
-                    }
-                });
-                let btnBishop = document.createElement("div");
-                btnBishop.classList.add("BlackBishopMenu");
-                btnBishop.style.width = "75px";
-                btnBishop.style.height = "75px";
-                btnBishop.addEventListener("mousedown", function (e) {
-                    if (e.button == 0) {
-                        move.promotedTo = ((Black) | (Bishop) | ((false) ? 32 : 0));
-                        movePiece(move);
-                    }
-                });
-                let btnRook = document.createElement("div");
-                btnRook.classList.add("BlackRookMenu");
-                btnRook.style.width = "75px";
-                btnRook.style.height = "75px";
-                btnRook.addEventListener("mousedown", function (e) {
-                    if (e.button == 0) {
-                        move.promotedTo = ((Black) | (Rook) | ((false) ? 32 : 0));
-                        movePiece(move);
-                    }
-                });
-                let btnClose = document.createElement("div");
-                btnClose.style.width = "75px";
-                btnClose.style.height = "50px";
-                btnClose.style.display = "flex";
-                btnClose.style.background = "#fff";
-                btnClose.style.fontSize = "30px";
-                btnClose.style.justifyContent = "center";
-                btnClose.style.alignItems = "center";
-                btnClose.style.cursor = "pointer";
-                btnClose.innerHTML = "&#10006;";
-                btnClose.addEventListener("mousedown", function (e) {
-                    if (e.button == 0) {
-                        while (tileTo.hasChildNodes()) {
-                            tileTo.removeChild(tileTo.children[0]);
-                        }
-                    }
-                });
-                menu.style.width = "75px";
-                menu.style.height = "450px";
-                menu.style.display = "flex";
-                menu.style.flexWrap = "wrap";
-                menu.style.justifyContent = "center";
-                menu.style.background = "#fff";
-                menu.style.position = "absolute";
-                menu.style.zIndex = "1";
-                menu.style.bottom = "0";
-                menu.appendChild(btnClose);
-                menu.appendChild(btnBishop);
-                menu.appendChild(btnRook);
-                menu.appendChild(btnKnight);
-                menu.appendChild(btnQueen);
-                tileTo.appendChild(menu);
-            }
-        } else {
-            movePiece(move);
-        }
+    if (gameOver || aiThinking || e.button !== 0) return;
+    const move = nextMoves[this.getAttribute("moveindex")];
+    if (!move.isPromoted) {
+        movePiece(move);
+        return;
     }
+
+    const menu = document.createElement("div");
+    menu.className = "promotion";
+    const white = (move.piece & 24) === White;
+    menu.style[white !== boardFlipped ? "top" : "bottom"] = "0";
+    menu.style.flexDirection = white !== boardFlipped ? "column" : "column-reverse";
+    menu.addEventListener("mousedown", event => event.stopPropagation());
+    for (const [name, type] of [["Queen", Queen], ["Knight", Knight], ["Rook", Rook], ["Bishop", Bishop]]) {
+        const button = document.createElement("button");
+        button.className = (white ? "White" : "Black") + name + "Menu";
+        button.setAttribute("aria-label", "Promote to " + name);
+        button.onclick = () => {
+            menu.remove();
+            movePiece({ ...move, promotedTo: (white ? White : Black) | type });
+        };
+        menu.appendChild(button);
+    }
+    const close = document.createElement("button");
+    close.textContent = "?";
+    close.setAttribute("aria-label", "Cancel promotion");
+    close.onclick = () => menu.remove();
+    menu.appendChild(close);
+    this.appendChild(menu);
 }
 
 function showMoveList(moveList) {
@@ -2461,7 +2195,6 @@ function getEval() {
 function playAsWhite() {
     playAsW = true;
     createUndoButton();
-    backgroundEvalWorker = new Worker("ai-worker.js");
     // White (the player here) moves first -- no AI move precedes this turn
     // for movePiece's own "genuinely the human's turn" branch to start
     // background eval from, so it's kicked off directly here instead.
@@ -2474,8 +2207,10 @@ async function playAsBlack() {
     // respond to Black's next reply, so it needs to already be true by the
     // time that check runs.
     playAsB = true;
+    boardFlipped = true;
+    applyBoardOrientation();
+    updateBoardLabels();
     createUndoButton();
-    backgroundEvalWorker = new Worker("ai-worker.js");
     // No runBackgroundEval() call needed here -- once the AI's opening move
     // below is applied, movePiece's own "genuinely the human's turn" branch
     // starts it for Black's first move.
@@ -2563,12 +2298,4 @@ if (typeof document !== "undefined") {
         })(i);
         aiWorkerPool.push(worker);
     }
-
-    // Seed position history. Runs after ai.js is loaded so computeHash is
-    // available. The eval bar itself starts at its static "0.0" default
-    // (createEvalBar) and only ever updates from a real engine result
-    // (playAiTurn), so there's nothing to seed for it here.
-    window.addEventListener("load", function () {
-        positionHistory.set(computeHash(boardPosition, whiteToMove), 1);
-    });
 }

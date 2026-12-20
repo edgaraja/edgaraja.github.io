@@ -57,115 +57,30 @@ function resetMoveSlotPool(ply) {
 }
 
 function getCapturePawnMoves(pos, piece, color, boardPos, whiteKingPos, blackKingPos, lm, ply) {
-    let moveList = [];
-    if (((piece) & 24) == White && color == White) {
-        if (testBit64(PAWN_ATTACKS[White][pos], pos + 7)) {
-            if (((boardPos[pos + 7]) & 7) != None && ((boardPos[pos + 7]) & 24) == Black) {
-                const attPiece = boardPos[pos + 7];
-                if (fileAt(pos + 7) == 8) {
-                    // Promotion capture: validate once against a throwaway probe move
-                    // (never returned -- pooled below only once validity is confirmed),
-                    // then emit all 4 promotion choices as 4 separate pooled slots, since
-                    // all 4 must coexist as distinct entries in the returned list.
-                    const probe = new Move(piece, pos, pos + 7, attPiece, false, null, false, null, false, null);
-                    if (isMoveValid(probe, whiteKingPos, blackKingPos, boardPos)) {
-                        moveList.push(getPooledMove(ply, piece, pos, pos + 7, attPiece, false, null, true, ((White) | (Queen) | ((false) ? 32 : 0)), false, null));
-                        moveList.push(getPooledMove(ply, piece, pos, pos + 7, attPiece, false, null, true, ((White) | (Rook) | ((false) ? 32 : 0)), false, null));
-                        moveList.push(getPooledMove(ply, piece, pos, pos + 7, attPiece, false, null, true, ((White) | (Knight) | ((false) ? 32 : 0)), false, null));
-                        moveList.push(getPooledMove(ply, piece, pos, pos + 7, attPiece, false, null, true, ((White) | (Bishop) | ((false) ? 32 : 0)), false, null));
-                    }
-                } else {
-                    let move = getPooledMove(ply, piece, pos, pos + 7, attPiece, false, null, false, null, false, null);
-                    if (isMoveValid(move, whiteKingPos, blackKingPos, boardPos)) moveList.push(move);
-                }
-            }
-        }
-        if (testBit64(PAWN_ATTACKS[White][pos], pos + 9)) {
-            if (((boardPos[pos + 9]) & 7) != None && ((boardPos[pos + 9]) & 24) == Black) {
-                const attPiece = boardPos[pos + 9];
-                if (fileAt(pos + 9) == 8) {
-                    const probe = new Move(piece, pos, pos + 9, attPiece, false, null, false, null, false, null);
-                    if (isMoveValid(probe, whiteKingPos, blackKingPos, boardPos)) {
-                        moveList.push(getPooledMove(ply, piece, pos, pos + 9, attPiece, false, null, true, ((White) | (Queen) | ((false) ? 32 : 0)), false, null));
-                        moveList.push(getPooledMove(ply, piece, pos, pos + 9, attPiece, false, null, true, ((White) | (Rook) | ((false) ? 32 : 0)), false, null));
-                        moveList.push(getPooledMove(ply, piece, pos, pos + 9, attPiece, false, null, true, ((White) | (Knight) | ((false) ? 32 : 0)), false, null));
-                        moveList.push(getPooledMove(ply, piece, pos, pos + 9, attPiece, false, null, true, ((White) | (Bishop) | ((false) ? 32 : 0)), false, null));
-                    }
-                } else {
-                    let move = getPooledMove(ply, piece, pos, pos + 9, attPiece, false, null, false, null, false, null);
-                    if (isMoveValid(move, whiteKingPos, blackKingPos, boardPos)) moveList.push(move);
-                }
-            }
-        }
-        if (pos >= 32 && pos <= 39) {
-            if (((lm.piece) & 24) == Black && ((lm.piece) & 7) == Pawn && lm.pos - lm.posTo == 16) {
-                if (diff(rankAt(pos), rankAt(pos - 1)) == 1) {
-                    if (lm.posTo == pos - 1) {
-                        let move = getPooledMove(ply, piece, pos, pos + 7, boardPos[pos - 1], false, null, false, null, true, pos - 1);
-                        if (isMoveValid(move, whiteKingPos, blackKingPos, boardPos)) moveList.push(move);
-                    }
-                }
-                if (diff(rankAt(pos), rankAt(pos + 1)) == 1) {
-                    if (lm.posTo == pos + 1) {
-                        let move = getPooledMove(ply, piece, pos, pos + 9, boardPos[pos + 1], false, null, false, null, true, pos + 1);
-                        if (isMoveValid(move, whiteKingPos, blackKingPos, boardPos)) moveList.push(move);
-                    }
-                }
-            }
-        }
-    } else if (((piece) & 24) == Black && color == Black) {
-        if (testBit64(PAWN_ATTACKS[Black][pos], pos - 7)) {
-            if (((boardPos[pos - 7]) & 7) != None && ((boardPos[pos - 7]) & 24) == White) {
-                const attPiece = boardPos[pos - 7];
-                if (fileAt(pos - 7) == 1) {
-                    const probe = new Move(piece, pos, pos - 7, attPiece, false, null, false, null, false, null);
-                    if (isMoveValid(probe, whiteKingPos, blackKingPos, boardPos)) {
-                        moveList.push(getPooledMove(ply, piece, pos, pos - 7, attPiece, false, null, true, ((Black) | (Queen) | ((false) ? 32 : 0)), false, null));
-                        moveList.push(getPooledMove(ply, piece, pos, pos - 7, attPiece, false, null, true, ((Black) | (Rook) | ((false) ? 32 : 0)), false, null));
-                        moveList.push(getPooledMove(ply, piece, pos, pos - 7, attPiece, false, null, true, ((Black) | (Knight) | ((false) ? 32 : 0)), false, null));
-                        moveList.push(getPooledMove(ply, piece, pos, pos - 7, attPiece, false, null, true, ((Black) | (Bishop) | ((false) ? 32 : 0)), false, null));
-                    }
-                } else {
-                    let move = getPooledMove(ply, piece, pos, pos - 7, attPiece, false, null, false, null, false, null);
-                    if (isMoveValid(move, whiteKingPos, blackKingPos, boardPos)) moveList.push(move);
-                }
-            }
-        }
-        if (testBit64(PAWN_ATTACKS[Black][pos], pos - 9)) {
-            if (((boardPos[pos - 9]) & 7) != None && ((boardPos[pos - 9]) & 24) == White) {
-                const attPiece = boardPos[pos - 9];
-                if (fileAt(pos - 9) == 1) {
-                    const probe = new Move(piece, pos, pos - 9, attPiece, false, null, false, null, false, null);
-                    if (isMoveValid(probe, whiteKingPos, blackKingPos, boardPos)) {
-                        moveList.push(getPooledMove(ply, piece, pos, pos - 9, attPiece, false, null, true, ((Black) | (Queen) | ((false) ? 32 : 0)), false, null));
-                        moveList.push(getPooledMove(ply, piece, pos, pos - 9, attPiece, false, null, true, ((Black) | (Rook) | ((false) ? 32 : 0)), false, null));
-                        moveList.push(getPooledMove(ply, piece, pos, pos - 9, attPiece, false, null, true, ((Black) | (Knight) | ((false) ? 32 : 0)), false, null));
-                        moveList.push(getPooledMove(ply, piece, pos, pos - 9, attPiece, false, null, true, ((Black) | (Bishop) | ((false) ? 32 : 0)), false, null));
-                    }
-                } else {
-                    let move = getPooledMove(ply, piece, pos, pos - 9, attPiece, false, null, false, null, false, null);
-                    if (isMoveValid(move, whiteKingPos, blackKingPos, boardPos)) moveList.push(move);
-                }
-            }
-        }
-        if (pos >= 24 && pos <= 31) {
-            if (((lm.piece) & 24) == White && ((lm.piece) & 7) == Pawn && lm.pos - lm.posTo == -16) {
-                if (diff(rankAt(pos), rankAt(pos - 1)) == 1) {
-                    if (lm.posTo == pos - 1) {
-                        let move = getPooledMove(ply, piece, pos, pos - 9, boardPos[pos - 1], false, null, false, null, true, pos - 1);
-                        if (isMoveValid(move, whiteKingPos, blackKingPos, boardPos)) moveList.push(move);
-                    }
-                }
-                if (diff(rankAt(pos), rankAt(pos + 1)) == 1) {
-                    if (lm.posTo == pos + 1) {
-                        let move = getPooledMove(ply, piece, pos, pos - 7, boardPos[pos + 1], false, null, false, null, true, pos + 1);
-                        if (isMoveValid(move, whiteKingPos, blackKingPos, boardPos)) moveList.push(move);
-                    }
-                }
-            }
-        }
+    // Every legal move on the penultimate rank promotes. Include quiet
+    // promotions and all underpromotions in the tactical search.
+    const white = color === White;
+    if ((pos >> 3) === (white ? 6 : 1)) {
+        return getPawnMoves(pos, piece, color, boardPos, whiteKingPos, blackKingPos, lm);
     }
-    return moveList;
+
+    const moves = [];
+    const step = white ? 8 : -8;
+    const enemy = white ? Black : White;
+    const canEnPassant = (pos >> 3) === (white ? 4 : 3) &&
+        pieceType(lm.piece) === Pawn && pieceColor(lm.piece) === enemy &&
+        lm.pos - lm.posTo === 2 * step;
+    for (let side = -1; side <= 1; side += 2) {
+        const to = pos + step + side;
+        if (!testBit64(PAWN_ATTACKS[color][pos], to)) continue;
+        const ep = canEnPassant && lm.posTo === pos + side;
+        const captured = ep ? lm.posTo : to;
+        if (pieceColor(boardPos[captured]) !== enemy) continue;
+        const move = getPooledMove(ply, piece, pos, to, boardPos[captured], false, null,
+            false, null, ep, ep ? captured : null);
+        if (isMoveValid(move, whiteKingPos, blackKingPos, boardPos)) moves.push(move);
+    }
+    return moves;
 }
 
 function getCaptureKnightMoves(pos, piece, color, boardPos, whiteKingPos, blackKingPos, ply) {

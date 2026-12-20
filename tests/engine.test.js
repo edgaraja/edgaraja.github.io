@@ -1,0 +1,471 @@
+const { test } = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const vm = require("node:vm");
+
+// Separate scripts match the page and worker loading order.
+function createEngine(page = false) {
+    const engine = vm.createContext({ assert, console, setTimeout });
+    for (const file of ["chess.js", "bitboard.js", "ai.js", "getcapture.js"]) {
+        // Supply a minimal page after skipping chess.js's visual setup.
+        if (page && file === "ai.js") engine.document = {};
+        vm.runInContext(fs.readFileSync(path.join(__dirname, "..", file), "utf8"), engine, { filename: file });
+    }
+    return engine;
+}
+const engine = createEngine();
+
+test("the opening position is recorded before the first turn", () => {
+    vm.runInContext(`
+        assert.equal(positionHistory.size, 1);
+        assert.equal(positionHistory.get(computeHash(boardPosition, true, lastMove)), 1);
+    `, createEngine(true));
+});
+
+test("checkmate takes precedence on the hundredth half-move", () => {
+    return vm.runInContext(`
+        (async () => {
+            document.getElementById = () => ({ getAttribute() {}, classList: { add() {} } });
+            removeShowedMove2 = showPiece = renderMoveHistory = () => {};
+            let outcome;
+            showGameOver = message => { outcome = message; };
+            boardPosition.fill(0);
+            pieceCount = 0;
+            generatePieces("7k/8/5KQ1/8/8/8/8/8");
+            halfMoveClock = 99;
+            const mate = getMoves(46, boardPosition[46]).find(move => move.posTo === 54);
+            await movePiece(mate);
+            assert.match(outcome, /^Checkmate/);
+        })()
+    `, createEngine(true));
+});
+
+function check(name, source) {
+    test(name, () => vm.runInContext("(() => {" + source + "})()", engine));
+}
+
+check("the adaptive clock requires stable scores and honors the maximum budget", `
+    const a = { pos: 1, posTo: 18 }, b = { pos: 6, posTo: 21 };
+    const history = [
+        { move: a, depth: 4, elapsed: 120, score: 0.1 },
+        { move: a, depth: 5, elapsed: 300, score: 0.2 },
+        { move: a, depth: 6, elapsed: 800, score: 0.1 }
+    ];
+    const decide = prediction => searchTiming(history, 3000, 6000, prediction);
+    assert.equal(decide().stop, "stable");
+    history[2].elapsed = 450;
+    assert.equal(decide().deadline, 3000);
+    assert.equal(decide({ reply: a, depth: 7, score: 0.2 }).stop, "prediction confirmed");
+    assert.equal(decide({ reply: b, depth: 7, score: 0.2 }).deadline, 3000);
+    history[2].elapsed = 1250;
+    history[2].score = -1.1;
+    assert.equal(decide().deadline, 6000);
+    history[2].elapsed = 6000;
+    assert.equal(decide().stop, "limit");
+    history[2].score = -MATE_SCORE + 3;
+    assert.equal(decide().stop, "mate");
+`);
+
+test("the pool uses only common depths and counts work from interrupted iterations", () => {
+    return vm.runInContext(`
+        (async () => {
+            getBookMove = () => null;
+            whiteToMove = false;
+            const messages = [[], []];
+            aiWorkerPool = messages.map((sent, i) => ({
+                postMessage(data) {
+                    sent.push(data.type || "start");
+                    if (!data.type) {
+                        this.move = data.rootMoveSubset[0];
+                        this.onmessage({data: { type: "depth", move: this.move, depth: 1, score: -i, nodes: 10 }});
+                    } else if (data.type === "continue") {
+                        this.onmessage({data: i ? { type: "done", nodes: 20 } :
+                            {type: "depth", depth: 2, move: this.move, score: -9, nodes: 30}});
+                    }
+                }
+            }));
+            const result = await requestAiMove();
+            assert.equal(result.move, aiWorkerPool[1].move);
+            assert.equal(result.lastSearchScore, -1);
+            assert.equal(result.lastSearchDepth, 1);
+            assert.equal(result.lastSearchNodes, 50);
+            for (const sent of messages) assert.deepEqual(sent, ["start", "continue", "stop"]);
+        })()
+    `, createEngine());
+});
+
+check("resuming a worker keeps cumulative nodes and completed depth", `
+    const rootMoveSubset = getAllMoves(true, boardPosition, lastMove, WhiteKingPos, BlackKingPos);
+    const search = searchIterations({ rootMoveSubset, coordinated: true, maxDepth: 3,
+        deadline: Infinity, hardDeadline: Infinity });
+    const first = search.next().value;
+    const second = search.next(Infinity).value;
+    assert.equal(first.depth, 1);
+    assert.equal(second.depth, 2);
+    assert.ok(second.nodes > first.nodes);
+    assert.ok(search.next(0).done);
+    assert.equal(lastSearchDepth, 2);
+    assert.equal(lastSearchNodes, second.nodes);
+`);
+vm.runInContext(`
+    function loadPosition(fen) {
+        boardPosition.fill(0);
+        pieceCount = 0;
+        generatePieces(fen);
+    }
+`, engine);
+
+check("legal move counts", `
+    for (const [fen, depth, expected] of [
+        [defaultFEN, 4, 197281],
+        ["r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R", 3, 97862],
+        ["8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8", 3, 2812],
+    ]) {
+        loadPosition(fen);
+        assert.equal(test2(depth, true, boardPosition, lastMove, WhiteKingPos, BlackKingPos), expected);
+    }
+`);
+
+check("losing castling rights changes the key, moving a knight does not", `
+    loadPosition(defaultFEN);
+    const start = computeHash(boardPosition, true);
+    for (const sq of [0, 4, 7, 56, 60, 63, 1]) {
+        boardPosition[sq] |= MOVED_BIT;
+        assert.equal(computeHash(boardPosition, true) === start, sq === 1);
+        boardPosition[sq] ^= MOVED_BIT;
+    }
+`);
+
+check("only legal en passant rights count, including after a null move", `
+    const lm = {piece: Black | Pawn, pos: 51, posTo: 35};
+    for (const [fen, legal] of [
+        ["k7/8/8/3pP3/8/8/8/4K3", true],
+        ["k3r3/8/8/3pP3/8/8/8/4K3", false],
+        ["k7/8/8/3p4/8/8/8/4K3", false],
+    ]) {
+        loadPosition(fen);
+        const key = computeHash(boardPosition, true, lm);
+        assert.equal(key !== computeHash(boardPosition, true), legal);
+        assert.equal(nullMoveHash(key, boardPosition, true, lm), computeHash(boardPosition, false));
+    }
+`);
+
+check("incremental keys match full recomputation across special moves", `
+    for (const [fen, white, lm] of [
+        ["r3k2r/8/8/8/8/8/8/R3K2R", true, lastMove],
+        ["r3k2r/8/8/8/8/8/8/R3K2R", false, lastMove],
+        ["k7/7P/8/3pP3/8/8/8/4K3", true, {piece: Black | Pawn, pos: 51, posTo: 35}],
+        ["k7/8/8/8/3p4/8/4P3/4K3", true, lastMove],
+    ]) {
+        loadPosition(fen);
+        const hash = computeHash(boardPosition, white, lm);
+        const rights = rightsHash(boardPosition, white, lm);
+        for (const move of getAllMoves(white, boardPosition, lm, WhiteKingPos, BlackKingPos)) {
+            const child = moveToBoard(move, boardPosition);
+            assert.equal(updateHashForMove(hash, move, rights, child), computeHash(child, !white, move));
+        }
+    }
+`);
+
+check("same-color bishops remain insufficient after promotion", `
+    loadPosition("4k3/8/8/8/8/4B3/8/2B1K3");
+    assert.equal(checkInsufficientMaterial(), true);
+    loadPosition("4k3/8/8/8/8/3B4/8/2B1K3");
+    assert.equal(checkInsufficientMaterial(), false);
+`);
+
+check("the search horizon distinguishes stalemate, dead material and mate", `
+    const cases = [
+        ["k7/8/1QK5/8/8/8/8/8", 0],
+        ["k7/8/2K5/8/8/8/8/2B5", 0],
+        ["k7/1Q6/2K5/8/8/8/8/8", -MATE_SCORE + 1],
+    ];
+    // The current game has a full board. Test draw detection on the
+    // simulated position independently from the game's material count.
+    loadPosition(defaultFEN);
+    for (const [fen, expected] of cases) {
+        loadPosition(fen);
+        const board = boardPosition.slice();
+        const wk = WhiteKingPos, bk = BlackKingPos;
+        loadPosition(defaultFEN);
+        board.__liveBB = syncBitboards(board);
+        board.__liveEval = computeLiveEval(board);
+        for (const depth of [0, 1]) {
+            const score = Search(depth, false, board, lastMove, wk, bk, -999999, 999999,
+                0, computeHash(board, false, lastMove), 1);
+            assert.equal(score, expected, fen);
+        }
+        assert.equal(SearchAllCapture(false, board, lastMove, wk, bk, -999999, 999999, 1, 0), expected);
+    }
+`);
+
+check("a third occurrence is a draw at the horizon", `
+    loadPosition("k7/8/8/3Q4/8/8/8/7K");
+    const hash = computeHash(boardPosition, false, lastMove);
+    positionHistory.set(hash, 2);
+    try {
+        assert.equal(Search(0, false, boardPosition, lastMove, WhiteKingPos, BlackKingPos,
+            -999999, 999999, 0, hash, 1), 0);
+    } finally {
+        positionHistory.clear();
+    }
+`);
+
+check("an even pawn exchange survives capture ordering and pruning", `
+    loadPosition("7k/8/8/3p4/4P3/5P2/8/7K");
+    const captures = getAllCaptureMoves(false, boardPosition, lastMove, WhiteKingPos, BlackKingPos, 0);
+    assert.equal(captures.length, 1);
+    assert.equal(Math.abs(seeCapture(boardPosition, captures[0])), 0);
+    assert.ok(sortMoves(captures, boardPosition, White, null)[0].moveScoreGuess >= 0);
+`);
+
+check("only the leading passed pawn gets a bonus and the pawn cache tracks both colors", `
+    loadPosition("7k/8/8/P7/8/P7/8/7K");
+    const a = pawnStructure(syncBitboards(boardPosition));
+    assert.deepEqual(a.white.passed, [32]);
+    loadPosition("6k1/8/8/P7/8/P7/8/7K");
+    assert.equal(pawnStructure(syncBitboards(boardPosition)), a);
+    loadPosition("6k1/8/1p6/P7/8/P7/8/7K");
+    const b = pawnStructure(syncBitboards(boardPosition));
+    assert.deepEqual(b.white.passed, []);
+    assert.deepEqual(b.black.passed, []);
+    assert.equal(testBit64(b.white.attacks, 41), true);
+    assert.equal(testBit64(b.white.attacks, 39), false);
+`);
+
+check("the positional evaluation respects color symmetry and live board updates", `
+    loadPosition("r1bq1rk1/ppp2ppp/2np1n2/2b1p3/2B1P3/2NP1N2/PPP2PPP/R1BQ1RK1");
+    const board = boardPosition.slice();
+    board.__liveBB = syncBitboards(board);
+    board.__liveEval = computeLiveEval(board);
+    for (const move of getAllMoves(true, board, lastMove, WhiteKingPos, BlackKingPos)) {
+        const undo = makeMove(move, board);
+        try {
+            const flipped = new Uint8Array(64);
+            for (let i = 0; i < 64; i++) if (board[i]) flipped[i ^ 56] = board[i] ^ COLOR_MASK;
+            const score = Evaluate(true, board);
+            assert.ok(Math.abs(score - Evaluate(false, flipped)) < 1e-9);
+            assert.equal(score, Evaluate(true, board.slice()));
+        } finally {
+            unmakeMove(undo, board);
+        }
+    }
+`);
+
+check("tactical pawn moves match legal captures and promotions for both sides", `
+    for (const [fen, white, lm] of [
+        ["1r2k3/P7/8/8/8/8/8/4K3", true, lastMove],
+        ["4k3/8/8/8/8/8/7p/4K1R1", false, lastMove],
+        ["k7/8/2r5/3Pp3/8/8/8/4K3", true, {piece: Black | Pawn, pos: 52, posTo: 36}],
+        ["k7/8/8/8/3Pp3/5R2/8/4K3", false, {piece: White | Pawn, pos: 11, posTo: 27}],
+        ["k3r3/8/8/3pP3/8/8/8/4K3", true, {piece: Black | Pawn, pos: 51, posTo: 35}],
+    ]) {
+        loadPosition(fen);
+        const args = [white, boardPosition, lm, WhiteKingPos, BlackKingPos];
+        const legal = getAllMoves(...args).filter(m => m.attPiece || m.isPromoted || m.isEnp);
+        const tactical = getAllCaptureMoves(...args, 0);
+        const key = m => [m.pos, m.posTo, m.promotedTo, m.enpTo].join("/");
+        assert.deepEqual(tactical.map(key).sort(), legal.map(key).sort());
+        const choices = tactical.filter(m => m.isPromoted && !m.attPiece);
+        if (lm === lastMove) {
+            assert.equal(choices.length, 4);
+            assert.equal(moveEquals(choices[0], choices[1]), false);
+            assert.equal(pieceType(sortMoves(choices, boardPosition, white ? Black : White, null)[0].promotedTo), Queen);
+        }
+    }
+`);
+
+check("quiescence sees a quiet promotion and restores the board", `
+    loadPosition("7k/P7/8/8/8/8/8/4K3");
+    const board = boardPosition.slice();
+    board.__liveBB = syncBitboards(board);
+    board.__liveEval = computeLiveEval(board);
+    const standPat = Evaluate(true, board);
+    const score = SearchAllCapture(true, board, lastMove, WhiteKingPos, BlackKingPos, -999999, 999999, 0, 0);
+    assert.ok(score > standPat + 3);
+    assert.deepEqual(board.slice(), boardPosition);
+    verifyLiveBitboards(board);
+    verifyLiveEval(board);
+`);
+
+check("exchanges reveal rook batteries and exclude pinned defenders", `
+    for (const [fen, expected] of [
+        // Rxd5 Rxd5 Rxd5, with the second white rook behind the first.
+        ["3r3k/8/8/3p4/8/3R4/8/K2R4", 1],
+        ["3r3k/8/8/3p4/8/3R4/8/K7", -4],
+        // The e7 knight cannot recapture on d5 while pinned to e8.
+        ["4k3/4n3/8/3p4/8/3R4/8/K3R3", 1],
+        ["4k3/4n3/8/3p4/8/3R4/8/K7", -4],
+    ]) {
+        loadPosition(fen);
+        const capture = getAllMoves(true, boardPosition, lastMove, WhiteKingPos, BlackKingPos)
+            .find(m => m.pos === 19 && m.posTo === 35);
+        assert.equal(seeCapture(boardPosition, capture), expected);
+    }
+`);
+
+check("the quiescence check limit still recognizes mate", `
+    loadPosition("7k/6Q1/5K2/8/8/8/8/8");
+    const score = SearchAllCapture(false, boardPosition, lastMove, WhiteKingPos, BlackKingPos,
+        -999999, 999999, 8, MAX_QUIESCENCE_CHECK_PLIES);
+    assert.equal(score, 8 - MATE_SCORE);
+`);
+
+check("a forced quiet escape is scored at the quiescence limit", `
+    loadPosition("7k/8/5K2/8/8/8/8/7R");
+    const board = boardPosition.slice();
+    board.__liveBB = syncBitboards(board);
+    board.__liveEval = computeLiveEval(board);
+    const replies = getAllMoves(false, board, lastMove, WhiteKingPos, BlackKingPos);
+    assert.equal(replies.length, 1);
+    const undo = makeMove(replies[0], board);
+    const expected = Evaluate(false, board);
+    unmakeMove(undo, board);
+    assert.notEqual(expected, Evaluate(false, board));
+    assert.equal(SearchAllCapture(false, board, lastMove, WhiteKingPos, BlackKingPos,
+        -999999, 999999, 8, MAX_QUIESCENCE_CHECK_PLIES), expected);
+    assert.deepEqual(board.slice(), boardPosition);
+    verifyLiveBitboards(board);
+    verifyLiveEval(board);
+`);
+
+check("quiet history is bounded, reversible and separate for each color", `
+    resetSearchState();
+    const move = {piece: White | Knight, pos: 18, posTo: 35};
+    for (let i = 0; i < 1000; i++) adjustHistory(move, 64);
+    assert.ok(historyTable[historyIndex(move)] > 0 && historyTable[historyIndex(move)] <= 1024);
+    assert.equal(historyTable[historyIndex({...move, piece: Black | Knight})], 0);
+    for (let i = 0; i < 30; i++) adjustHistory(move, -64);
+    assert.ok(historyTable[historyIndex(move)] < 0);
+    resetSearchState();
+`);
+
+check("Qxf7 mate is visible at the horizon despite the adjacent king", `
+    // 1.e4 e5 2.Bc4 Nc6 3.Qh5 Nf6. The bishop prevents Kxf7.
+    loadPosition("r1bqkb1r/pppp1ppp/2n2n2/4p2Q/2B1P3/8/PPPP1PPP/RNB1K1NR");
+    const board = boardPosition.slice();
+    board.__liveBB = syncBitboards(board);
+    board.__liveEval = computeLiveEval(board);
+    const mate = getAllMoves(true, board, lastMove, WhiteKingPos, BlackKingPos)
+        .find(m => m.pos === 39 && m.posTo === 53);
+    assert.equal(seeCapture(board, mate), 1);
+    const score = SearchAllCapture(true, board, lastMove, WhiteKingPos, BlackKingPos, -999999, 999999, 0, 0);
+    assert.equal(score, MATE_SCORE - 1);
+    assert.deepEqual(board.slice(), boardPosition);
+    verifyLiveBitboards(board);
+    verifyLiveEval(board);
+    // Without the supporting bishop the king really can take the queen.
+    loadPosition("r1bqkb1r/pppp1ppp/2n2n2/4p2Q/4P3/8/PPPP1PPP/RNB1K1NR");
+    assert.equal(seeCapture(boardPosition, mate), -8);
+`);
+
+check("king safety favors castling in the two Italian positions from the match", `
+    for (const fen of [
+        "r1bqk2r/pppp1pp1/2n2n1p/2b1p3/2B1P3/2NP1N2/PPP2PPP/R1BQK2R",
+        "r1bq1rk1/ppp2ppp/1bnp1n2/4p3/1PB1P3/P1NP1N2/2P2PPP/R1BQK2R",
+    ]) {
+        loadPosition(fen);
+        const moves = getAllMoves(true, boardPosition, lastMove, WhiteKingPos, BlackKingPos);
+        const scores = destination => {
+            const move = moves.find(m => m.pos === 4 && m.posTo === destination);
+            const child = moveToBoard(move, boardPosition);
+            child.__liveEval = computeLiveEval(child);
+            return [Evaluate(true, child), quickEvaluate(true, child)];
+        };
+        const castle = scores(6);
+        for (const step of [scores(5), scores(12)]) {
+            assert.ok(castle[0] > step[0]);
+            assert.ok(castle[1] > step[1]);
+        }
+    }
+`);
+
+check("the tactical search finds Black's Qxf2 mate from game 22", `
+    loadPosition("r1b1k1nr/pppp1ppp/2N2q2/2b1P3/8/8/PPP2PPP/RNBQKB1R");
+    const board = boardPosition.slice();
+    board.__liveBB = syncBitboards(board);
+    board.__liveEval = computeLiveEval(board);
+    const score = SearchAllCapture(false, board, lastMove, WhiteKingPos, BlackKingPos, -999999, 999999, 0, 0);
+    assert.equal(score, MATE_SCORE - 1);
+    assert.deepEqual(board.slice(), boardPosition);
+`);
+
+check("mobility counts both halves of the board and excludes friendly pieces", `
+    assert.equal(countBits32(0xffffffff), 32);
+    assert.equal(countBits32(0x80000001), 2);
+    for (const fen of [defaultFEN, "4k3/8/2n2q2/3B4/3R4/8/8/4K3"]) {
+        loadPosition(fen);
+        const bb = syncBitboards(boardPosition);
+        for (let square = 0; square < 64; square++) {
+            for (const mask of [KNIGHT_ATTACKS[square], rookAttacks(square, bb.all), bishopAttacks(square, bb.all)]) {
+                let expected = 0;
+                forEachBit(mask, sq => { if (pieceColor(boardPosition[sq]) !== White) expected++; });
+                assert.equal(mobility(mask, bb.white), expected);
+            }
+        }
+    }
+`);
+
+check("the engine chooses a knight promotion for immediate mate", `
+    loadPosition("8/1P5R/k7/2K5/1B6/8/8/8");
+    const best = playAi2({ skipBook: true, maxDepth: 1, deadline: Infinity });
+    assert.equal(best.pos, 49);
+    assert.equal(best.posTo, 57);
+    assert.equal(best.promotedTo, White | Knight);
+    assert.ok(lastSearchScore > MATE_THRESHOLD);
+`);
+
+check("the cheapest sliding attacker uses the actual piece value", `
+    for (const [fen, expected] of [
+        ["4k3/8/8/8/3P3q/8/8/4K3", Queen],
+        ["4k3/8/5q2/8/3P4/8/8/4K3", Queen],
+        ["4k3/8/5q2/8/3P3r/8/8/4K3", Rook],
+        ["4k3/8/5b2/8/3P3r/8/8/4K3", Bishop],
+    ]) {
+        loadPosition(fen);
+        assert.equal(squareAttackerType(boardPosition, 27, Black), expected);
+    }
+`);
+
+check("static evaluation verifies cache hits and handles either side to move", `
+    for (const fen of ["4k3/8/8/8/8/8/8/Q3K3", "4k3/8/8/8/8/8/8/R3K3"]) {
+        loadPosition(fen);
+        for (const white of [true, false]) {
+            assert.equal(cachedEvaluation(white, boardPosition, 123), Evaluate(white, boardPosition));
+        }
+    }
+`);
+
+check("a timed search returns a legal move without changing the root board", `
+    loadPosition(defaultFEN);
+    const before = boardPosition.slice();
+    const deadline = Date.now() + 300;
+    const best = playAi2({ skipBook: true, deadline, hardDeadline: deadline });
+    const moves = getAllMoves(true, boardPosition, lastMove, WhiteKingPos, BlackKingPos);
+    assert.ok(moves.some(move => moveEquals(move, best)));
+    assert.deepEqual(boardPosition.slice(), before);
+`);
+
+check("undo as Black preserves the AI opener and takes back a complete exchange", `
+    playAsB = true;
+    whiteToMove = false;
+    const restore = restoreSnapshot;
+    let restored;
+    try {
+        restoreSnapshot = snapshot => { restored = snapshot; };
+        undoStack = ["start"];
+        undoMove();
+        assert.equal(undoStack.length, 1);
+        assert.equal(restored, undefined);
+        undoStack.push("after opener", "after reply");
+        undoMove();
+        assert.equal(restored, "after opener");
+        assert.deepEqual(undoStack, ["start"]);
+    } finally {
+        restoreSnapshot = restore;
+        playAsB = false;
+        whiteToMove = true;
+        undoStack = [];
+    }
+`);

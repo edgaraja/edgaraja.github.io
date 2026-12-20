@@ -1,0 +1,13 @@
+{
+  "name": "chess-engine-benchmarks",
+  "private": true,
+  "scripts": {
+    "elo": "node elo-test.js",
+    "timing": "node --no-turbofan timing.js",
+    "search": "node --no-turbofan search.js"
+  },
+  "dependencies": {
+    "chess.js": "1.4.0",
+    "stockfish": "19.0.2"
+  }
+}

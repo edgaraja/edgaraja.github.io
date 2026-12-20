@@ -22,9 +22,53 @@ body {
 }
 
 .game-row {
-    display: flex;
+    --board: min(600px, calc(100vw - 112px));
+    --square: calc(var(--board) / 8);
+    display: grid;
     align-items: center;
     gap: 12px;
+}
+
+.evaluation {
+    grid-area: 1 / 1;
+    width: 36px;
+}
+
+.board-with-labels {
+    display: flex;
+    grid-area: 1 / 2;
+}
+
+.board {
+    display: grid;
+    grid-template-columns: repeat(8, var(--square));
+    grid-template-rows: repeat(8, var(--square));
+    width: var(--board);
+    height: var(--board);
+    user-select: none;
+    touch-action: manipulation;
+}
+
+.promotion {
+    position: absolute;
+    display: flex;
+    background: white;
+    z-index: 1;
+}
+
+.promotion button {
+    padding: 0;
+    border: 0;
+    width: var(--square);
+    height: var(--square);
+    cursor: pointer;
+    font-size: 24px;
+}
+
+.move-history-column > a {
+    text-align: center;
+    color: #eeeed2;
+    font: 14px sans-serif;
 }
 
 .button-row {
@@ -50,6 +94,7 @@ body {
     display: flex;
     flex-direction: column;
     gap: 8px;
+    grid-area: 1 / 3;
     width: 220px;
     height: 622px;
 }
@@ -143,8 +188,8 @@ body {
 .moveListCapture::before {
     content: "";
     position: absolute;
-    width: 65px;
-    height: 65px;
+    width: calc(var(--square) - 10px);
+    height: calc(var(--square) - 10px);
     border-radius: 50%;
     /* background-color: rgba(0, 0, 0, 0.2); */
     border: 5px solid rgba(0, 0, 0, 0.15);
@@ -152,8 +197,8 @@ body {
 
 .moveList::before {
     content: "";
-    width: 20px;
-    height: 20px;
+    width: calc(var(--square) * 0.27);
+    height: calc(var(--square) * 0.27);
     border-radius: 50%;
     background-color: rgba(0, 0, 0, 0.15);
 }
@@ -172,16 +217,16 @@ body {
 .premoveTargetCapture::before {
     content: "";
     position: absolute;
-    width: 65px;
-    height: 65px;
+    width: calc(var(--square) - 10px);
+    height: calc(var(--square) - 10px);
     border-radius: 50%;
     border: 5px solid rgba(30, 80, 180, 0.45);
 }
 
 .premoveTarget::before {
     content: "";
-    width: 20px;
-    height: 20px;
+    width: calc(var(--square) * 0.27);
+    height: calc(var(--square) * 0.27);
     border-radius: 50%;
     background-color: rgba(30, 80, 180, 0.45);
 }
@@ -189,9 +234,9 @@ body {
 .BlackRook::after {
     background: url("Assets/DarkRook.png");
     content: "";
-    width: 75px;
-    height: 75px;
-    background-size: 75px auto;
+    width: var(--square);
+    height: var(--square);
+    background-size: var(--square) auto;
     background-repeat: no-repeat;
     background-position: center;
     cursor: pointer;
@@ -199,9 +244,9 @@ body {
 .BlackKnight::after {
     background: url("Assets/DarkKnight.png");
     content: "";
-    width: 75px;
-    height: 75px;
-    background-size: 75px auto;
+    width: var(--square);
+    height: var(--square);
+    background-size: var(--square) auto;
     background-repeat: no-repeat;
     background-position: center;
     cursor: pointer;
@@ -209,9 +254,9 @@ body {
 .BlackBishop::after {
     background: url("Assets/DarkBishop.png");
     content: "";
-    width: 75px;
-    height: 75px;
-    background-size: 75px auto;
+    width: var(--square);
+    height: var(--square);
+    background-size: var(--square) auto;
     background-repeat: no-repeat;
     background-position: center;
     cursor: pointer;
@@ -219,45 +264,45 @@ body {
 .BlackQueen::after {
     background: url("Assets/DarkQueen.png");
     content: "";
-    width: 75px;
-    height: 75px;
-    background-size: 75px auto;
+    width: var(--square);
+    height: var(--square);
+    background-size: var(--square) auto;
     background-repeat: no-repeat;
     background-position: center;
     cursor: pointer;
 }
 .BlackRookMenu {
     background: url("Assets/DarkRook.png");
-    width: 75px;
-    height: 75px;
-    background-size: 75px auto;
+    width: var(--square);
+    height: var(--square);
+    background-size: var(--square) auto;
     background-repeat: no-repeat;
     background-position: center;
     cursor: pointer;
 }
 .BlackKnightMenu {
     background: url("Assets/DarkKnight.png");
-    width: 75px;
-    height: 75px;
-    background-size: 75px auto;
+    width: var(--square);
+    height: var(--square);
+    background-size: var(--square) auto;
     background-repeat: no-repeat;
     background-position: center;
     cursor: pointer;
 }
 .BlackBishopMenu {
     background: url("Assets/DarkBishop.png");
-    width: 75px;
-    height: 75px;
-    background-size: 75px auto;
+    width: var(--square);
+    height: var(--square);
+    background-size: var(--square) auto;
     background-repeat: no-repeat;
     background-position: center;
     cursor: pointer;
 }
 .BlackQueenMenu {
     background: url("Assets/DarkQueen.png");
-    width: 75px;
-    height: 75px;
-    background-size: 75px auto;
+    width: var(--square);
+    height: var(--square);
+    background-size: var(--square) auto;
     background-repeat: no-repeat;
     background-position: center;
     cursor: pointer;
@@ -265,9 +310,9 @@ body {
 .BlackKing::after {
     background: url("Assets/DarkKing.png");
     content: "";
-    width: 75px;
-    height: 75px;
-    background-size: 75px auto;
+    width: var(--square);
+    height: var(--square);
+    background-size: var(--square) auto;
     background-repeat: no-repeat;
     background-position: center;
     cursor: pointer;
@@ -275,9 +320,9 @@ body {
 .BlackPawn::after {
     background: url("Assets/DarkPawn.png");
     content: "";
-    width: 75px;
-    height: 75px;
-    background-size: 75px auto;
+    width: var(--square);
+    height: var(--square);
+    background-size: var(--square) auto;
     background-repeat: no-repeat;
     background-position: center;
     cursor: pointer;
@@ -285,9 +330,9 @@ body {
 .WhiteRook::after {
     background: url("Assets/LightRook.png");
     content: "";
-    width: 75px;
-    height: 75px;
-    background-size: 75px auto;
+    width: var(--square);
+    height: var(--square);
+    background-size: var(--square) auto;
     background-repeat: no-repeat;
     background-position: center;
     cursor: pointer;
@@ -295,9 +340,9 @@ body {
 .WhiteKnight::after {
     background: url("Assets/LightKnight.png");
     content: "";
-    width: 75px;
-    height: 75px;
-    background-size: 75px auto;
+    width: var(--square);
+    height: var(--square);
+    background-size: var(--square) auto;
     background-repeat: no-repeat;
     background-position: center;
     cursor: pointer;
@@ -305,9 +350,9 @@ body {
 .WhiteBishop::after {
     background: url("Assets/LightBishop.png");
     content: "";
-    width: 75px;
-    height: 75px;
-    background-size: 75px auto;
+    width: var(--square);
+    height: var(--square);
+    background-size: var(--square) auto;
     background-repeat: no-repeat;
     background-position: center;
     cursor: pointer;
@@ -315,45 +360,45 @@ body {
 .WhiteQueen::after {
     background: url("Assets/LightQueen.png");
     content: "";
-    width: 75px;
-    height: 75px;
-    background-size: 75px auto;
+    width: var(--square);
+    height: var(--square);
+    background-size: var(--square) auto;
     background-repeat: no-repeat;
     background-position: center;
     cursor: pointer;
 }
 .WhiteRookMenu {
     background: url("Assets/LightRook.png");
-    width: 75px;
-    height: 75px;
-    background-size: 75px auto;
+    width: var(--square);
+    height: var(--square);
+    background-size: var(--square) auto;
     background-repeat: no-repeat;
     background-position: center;
     cursor: pointer;
 }
 .WhiteKnightMenu {
     background: url("Assets/LightKnight.png");
-    width: 75px;
-    height: 75px;
-    background-size: 75px auto;
+    width: var(--square);
+    height: var(--square);
+    background-size: var(--square) auto;
     background-repeat: no-repeat;
     background-position: center;
     cursor: pointer;
 }
 .WhiteBishopMenu {
     background: url("Assets/LightBishop.png");
-    width: 75px;
-    height: 75px;
-    background-size: 75px auto;
+    width: var(--square);
+    height: var(--square);
+    background-size: var(--square) auto;
     background-repeat: no-repeat;
     background-position: center;
     cursor: pointer;
 }
 .WhiteQueenMenu {
     background: url("Assets/LightQueen.png");
-    width: 75px;
-    height: 75px;
-    background-size: 75px auto;
+    width: var(--square);
+    height: var(--square);
+    background-size: var(--square) auto;
     background-repeat: no-repeat;
     background-position: center;
     cursor: pointer;
@@ -361,9 +406,9 @@ body {
 .WhiteKing::after {
     background: url("Assets/LightKing.png");
     content: "";
-    width: 75px;
-    height: 75px;
-    background-size: 75px auto;
+    width: var(--square);
+    height: var(--square);
+    background-size: var(--square) auto;
     background-repeat: no-repeat;
     background-position: center;
     cursor: pointer;
@@ -371,9 +416,9 @@ body {
 .WhitePawn::after {
     background: url("Assets/LightPawn.png");
     content: "";
-    width: 75px;
-    height: 75px;
-    background-size: 75px auto;
+    width: var(--square);
+    height: var(--square);
+    background-size: var(--square) auto;
     background-repeat: no-repeat;
     background-position: center;
     cursor: pointer;
@@ -423,4 +468,23 @@ body {
 
 .game-over-box button:hover {
     background: #5a7a3a;
+}
+
+@media (max-width: 1000px) {
+    #container {
+        box-sizing: border-box;
+        max-width: 100%;
+        padding: 12px;
+    }
+
+    .game-row {
+        gap: 8px;
+    }
+
+    .move-history-column {
+        grid-area: 2 / 1 / 3 / 3;
+        width: auto;
+        min-width: 0;
+        height: 310px;
+    }
 }

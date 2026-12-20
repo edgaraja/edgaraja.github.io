@@ -512,12 +512,8 @@ function verifyLiveBitboards(boardPos) {
 // is never masked by the king -- important for a caller that wants to
 // treat "only a lone king attacks this" as a materially different case
 // from "a real piece attacks this, and the king happens to also be nearby".
-// Rook and queen share one combined bitboard check (as do bishop and
-// queen), same simplification bbGetAttackedPosition/bbIsSquareAttacked
-// already make -- this can't tell a queen's straight-line attack from a
-// rook's, or its diagonal attack from a bishop's, but callers that only
-// need "roughly how cheap is the cheapest attacker" don't need that
-// distinction.
+// Search uses the attacker's value to estimate material losses, so check
+// for a cheaper bishop or rook before reporting a queen on either ray.
 function bbSquareAttackerType(boardPos, square, byColor) {
     const bb = syncBitboards(boardPos);
     const oppositeOfByColor = byColor === White ? Black : White;
@@ -530,14 +526,20 @@ function bbSquareAttackerType(boardPos, square, byColor) {
 
     const queen = bb.piece[byColor][Queen];
     const bishop = bb.piece[byColor][Bishop];
-    const bishopQueenLo = bishop.lo | queen.lo, bishopQueenHi = bishop.hi | queen.hi;
-    const bishopAtk = bishopAttacks(square, bb.all);
-    if ((bishopAtk.lo & bishopQueenLo) !== 0 || (bishopAtk.hi & bishopQueenHi) !== 0) return Bishop;
-
     const rook = bb.piece[byColor][Rook];
-    const rookQueenLo = rook.lo | queen.lo, rookQueenHi = rook.hi | queen.hi;
-    const rookAtk = rookAttacks(square, bb.all);
-    if ((rookAtk.lo & rookQueenLo) !== 0 || (rookAtk.hi & rookQueenHi) !== 0) return Rook;
+    const hasQueen = (queen.lo | queen.hi) !== 0;
+    let queenAttacks = false;
+    if (hasQueen || (bishop.lo | bishop.hi) !== 0) {
+        const diagonal = bishopAttacks(square, bb.all);
+        if ((diagonal.lo & bishop.lo) | (diagonal.hi & bishop.hi)) return Bishop;
+        queenAttacks = ((diagonal.lo & queen.lo) | (diagonal.hi & queen.hi)) !== 0;
+    }
+    if ((rook.lo | rook.hi) !== 0 || (hasQueen && !queenAttacks)) {
+        const straight = rookAttacks(square, bb.all);
+        if ((straight.lo & rook.lo) | (straight.hi & rook.hi)) return Rook;
+        if ((straight.lo & queen.lo) | (straight.hi & queen.hi)) return Queen;
+    }
+    if (queenAttacks) return Queen;
 
     const kingAtk = KING_ATTACKS[square], kingBB = bb.piece[byColor][King];
     if ((kingAtk.lo & kingBB.lo) !== 0 || (kingAtk.hi & kingBB.hi) !== 0) return King;

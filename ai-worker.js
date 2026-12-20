@@ -1,12 +1,36 @@
-// Runs the AI's search off the main thread. Loads the same engine files the
-// real page does, in the same order -- chess.js's own top-level code
-// detects the absence of `document` here and skips straight past all DOM
-// setup, leaving just the pure board/search state each file already
-// initializes (see the `typeof document !== "undefined"` guard in chess.js).
+// One search per worker. The coordinator advances all root subsets together.
 importScripts("chess.js", "bitboard.js", "ai.js", "getcapture.js");
 
-onmessage = function (e) {
-    const data = e.data;
+let iteration = null;
+
+function advance(deadline) {
+    const result = iteration.next(deadline);
+    if (result.done) {
+        iteration = null;
+        postMessage({ type: "done", nodes: lastSearchNodes });
+    } else {
+        postMessage({ type: "depth", ...result.value });
+    }
+}
+
+// A completed prediction may already contain the best reply to the
+// human's move. Only use exact entries from a sufficiently deep search.
+function predictedReply(info) {
+    if (info.depth < 5) return null;
+    const child = moveToBoard(info.move, boardPosition);
+    const hash = computeHash(child, !whiteToMove, info.move);
+    const entry = transpositionTable[hash & TT_MASK];
+    if (!entry || entry[0] !== hash || entry[1] < info.depth - 1 || entry[3] !== TT_EXACT) return null;
+    return entry[4];
+}
+
+onmessage = function ({ data }) {
+    if (data.type === "continue") return advance(data.deadline);
+    if (data.type === "stop") {
+        iteration = null;
+        return;
+    }
+
     boardPosition = data.boardPosition;
     whiteToMove = data.whiteToMove;
     lastMove = data.lastMove;
@@ -15,37 +39,12 @@ onmessage = function (e) {
     pieceCount = data.pieceCount;
     positionHistory = data.positionHistory;
 
-    // Forwards each completed depth's result to the main thread as it
-    // happens (ai.js calls this once per iterative-deepening pass) -- gives
-    // chess.js's dispatchSearchRound a stream of "progress" messages ahead
-    // of the final one, tagged so it can tell the two apart. Cleared right
-    // after playAi2 returns so a stale closure from this call never fires
-    // during some later, unrelated dispatch to this same reused worker.
-    onSearchProgress = function (info) {
-        postMessage({
-            type: "progress",
-            depth: info.depth,
-            score: info.score,
-            move: info.move,
-            nodes: info.nodes,
-            timeMs: info.timeMs,
-        });
-    };
-
-    // rootMoveSubset is only present when this worker is part of a
-    // root-splitting pool (chess.js's requestAiMove) -- deadline/hardDeadline
-    // are sent independently of it, since the player-turn background-eval
-    // dispatch (chess.js's runBackgroundEval) sends its own 10-second budget
-    // WITHOUT a rootMoveSubset, to get playAi2's original full-move-list
-    // search capped at that budget instead of a pool slice's. Omitted
-    // fields just fall back to playAi2's own internal defaults, same as
-    // passing no options at all.
-    const move = playAi2({
-        rootMoveSubset: data.rootMoveSubset,
-        deadline: data.deadline,
-        hardDeadline: data.hardDeadline,
-        skipBook: data.skipBook,
-    });
-    onSearchProgress = null;
-    postMessage({ type: "done", move, lastSearchDepth, lastSearchScore, lastSearchTimeMs, lastSearchUnstable, lastSearchNodes });
+    if (data.rootMoveSubset) {
+        iteration = searchIterations({ ...data, coordinated: true });
+        advance();
+    } else {
+        for (const info of searchIterations(data)) {
+            postMessage({ type: "progress", ...info, reply: predictedReply(info) });
+        }
+    }
 };
