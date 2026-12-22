@@ -208,12 +208,20 @@ function positionalScore(board, bb, color, own, enemy, king, otherKing, phase) {
     const pieces = bb.piece[color];
     const unsafe = or64(white ? bb.white : bb.black, enemy.attacks);
     const ring = KING_ATTACKS[otherKing];
+    const defenders = white ? bb.black : bb.white;
+    let flightsLo = ring.lo & ~(defenders.lo | own.attacks.lo);
+    let flightsHi = ring.hi & ~(defenders.hi | own.attacks.hi);
+    let minors = 0;
     let score = own.score + phase * kingShelter(king, own, enemy, white ? 1 : -1);
     let attackers = 0, pressure = 0;
     for (let type = Knight; type <= Queen; type++) {
         const mask = pieces[type];
         let lo = mask.lo, hi = mask.hi;
-        if (type === Bishop && countBits32(lo) + countBits32(hi) >= 2) score += 30;
+        if (type <= Bishop) {
+            const count = countBits32(lo) + countBits32(hi);
+            minors += count;
+            if (type === Bishop && count >= 2) score += 35;
+        }
         while (lo || hi) {
             const sq = lo ? bitScanForward32(lo) : 32 + bitScanForward32(hi);
             if (lo) lo &= lo - 1;
@@ -226,6 +234,18 @@ function positionalScore(board, bb, color, own, enemy, king, otherKing, phase) {
             if (testBit64(enemy.attacks, sq)) score -= type === Queen ? 35 : 22;
             if (type === Bishop) score -= own.colors[squareColor(sq)] * (2 + 2 * phase);
             if (type === Rook && !own.files[sq & 7]) score += enemy.files[sq & 7] ? 12 : 24;
+            flightsLo &= ~attacks.lo;
+            flightsHi &= ~attacks.hi;
+            if (type <= Bishop) {
+                if ((sq >> 3) === (white ? 0 : 7)) score -= 12 * phase;
+                if (!safeMoves) score -= 10;
+                if ((white ? sq >= 32 : sq < 32) && testBit64(own.attacks, sq) &&
+                    !testBit64(enemy.attacks, sq)) score += 10;
+            }
+            if (type === Rook && ((attacks.lo & mask.lo) | (attacks.hi & mask.hi))) score += 5;
+            // Potential knight checks outside enemy pawn control.
+            if (type === Knight && ((attacks.lo & KNIGHT_ATTACKS[otherKing].lo & ~unsafe.lo) |
+                (attacks.hi & KNIGHT_ATTACKS[otherKing].hi & ~unsafe.hi))) pressure += 2;
             const hits = countBits32(attacks.lo & ring.lo) + countBits32(attacks.hi & ring.hi);
             if (hits) {
                 attackers++;
@@ -234,7 +254,16 @@ function positionalScore(board, bb, color, own, enemy, king, otherKing, phase) {
         }
     }
     // Multiple pieces converging on the king are more dangerous together.
-    if (attackers >= 2) score += Math.min(180, pressure * pressure * 0.55) * (isZero64(pieces[Queen]) ? 0.35 : 1);
+    if (attackers >= 2) {
+        const flights = countBits32(flightsLo) + countBits32(flightsHi);
+        const confinement = Math.max(0, 3 - flights) * pressure * 0.65;
+        score += Math.min(245, pressure * pressure * 0.55 + confinement) * (isZero64(pieces[Queen]) ? 0.35 : 1);
+    }
+    // Prefer two minors over a rook and pawn in crowded positions.
+    if (minors >= 2) score += phase * 15;
+    for (let file = 3; file <= 4; file++) {
+        if (own.files[file] & 0x18) score += 10 * phase; // central pawn on rank four or five
+    }
     for (const sq of own.passed) {
         score += passedPawnScore(board, bb, color, sq, king, otherKing, phase);
     }
@@ -267,7 +296,8 @@ function passedPawnScore(board, bb, color, sq, king, otherKing, phase) {
         }
     }
     const unsafe = isSquareAttacked(board, next, enemy);
-    return bonus * (unsafe ? 0.55 : 1.25) + escort;
+    const scale = !isZero64(enemyPieces[Queen]) && rank <= 4 ? 1 - 0.35 * phase : 1;
+    return bonus * scale * (unsafe ? 0.55 : 1.25) + escort;
 }
 
 // Basic mating technique a generic material+PST eval doesn't otherwise
@@ -448,9 +478,20 @@ function onMakeMove(board, move) {
         if (((move.attPiece) & 7) !== None) pstDelta(move.attPiece, move.posTo, -1, liveEval);
         pstDelta(move.promotedTo, move.posTo, 1, liveEval);
     } else {
-        pstDelta(move.piece, move.pos, -1, liveEval);
-        if (((move.attPiece) & 7) !== None) pstDelta(move.attPiece, move.posTo, -1, liveEval);
-        pstDelta(move.piece, move.posTo, 1, liveEval);
+        // The moving piece keeps its material and phase. Apply only the
+        // difference between its two squares, then account for any victim.
+        const white = (move.piece & 24) === White;
+        const flip = white ? 56 : 0, type = move.piece & 7;
+        const from = move.pos ^ flip, to = move.posTo ^ flip;
+        const mg = orderingTables[type], eg = endgameTables[type];
+        if (white) {
+            liveEval.mgWhite += mg[to] - mg[from];
+            liveEval.egWhite += eg[to] - eg[from];
+        } else {
+            liveEval.mgBlack += mg[to] - mg[from];
+            liveEval.egBlack += eg[to] - eg[from];
+        }
+        if (move.attPiece & 7) pstDelta(move.attPiece, move.posTo, -1, liveEval);
     }
 
     if (DEBUG_VERIFY_LIVE_EVAL) verifyLiveEval(board);
@@ -890,6 +931,25 @@ function Search(depth, WTM, boardPos, lm, WKPos, BKPos, alpha, beta, extensionsU
     return result;
 }
 
+// A discovered check must vacate a ray. Direct checks land on a ray
+// (including pawn diagonals) or a knight square. Confirm candidates after make.
+const checkRays = Array.from({length: 64}, (_, k) => queenAttacks(k, ZERO64));
+const checkTargets = checkRays.map((ray, k) => or64(ray, KNIGHT_ATTACKS[k]));
+function mayGiveCheck(move, king) {
+    return move.isEnp || move.isCastle || testBit64(checkRays[king], move.pos) ||
+        testBit64(checkTargets[king], move.posTo);
+}
+
+// Protect forcing pawn pushes from late move pruning and reductions.
+function pawnThreat(move, board, white) {
+    if (pieceType(move.piece) !== Pawn) return false;
+    const to = move.posTo, ahead = to + (white ? 8 : -8);
+    const enemy = white ? Black : White;
+    const left = board[ahead - 1], right = board[ahead + 1];
+    return ((to & 7) > 0 && pieceColor(left) === enemy && pieceType(left) > Pawn) ||
+        ((to & 7) < 7 && pieceColor(right) === enemy && pieceType(right) > Pawn);
+}
+
 function SearchNode(depth, WTM, boardPos, lm, WKPos, BKPos, alpha, beta, hash, extensionsUsed, ply) {
     // No continuation can deliver mate sooner than the next move.
     alpha = Math.max(alpha, -MATE_SCORE + ply);
@@ -1015,7 +1075,7 @@ function SearchNode(depth, WTM, boardPos, lm, WKPos, BKPos, alpha, beta, hash, e
         }
     }
 
-    const moveList = getAllMoves(WTM, boardPos, lm, WKPos, BKPos);
+    const moveList = getAllMoves(WTM, boardPos, lm, WKPos, BKPos, inCheck);
     const moveCount = moveList.length;
     // Match the table entry against legal moves before using it. Score
     // the rest only when this first move fails to cause a cutoff.
@@ -1055,6 +1115,7 @@ function SearchNode(depth, WTM, boardPos, lm, WKPos, BKPos, alpha, beta, hash, e
     // getQuietsScratch) instead of `[]` here, since this function runs at
     // every non-leaf node in the tree.
     const quietsSearched = getQuietsScratch(ply);
+    let queenSquare = -1, queenAttacked = false;
 
     for (let i = 0; i < moveCount; i++) {
         if (i === sortAt) sortMoves(moveList, boardPos, color, ply);
@@ -1064,9 +1125,18 @@ function SearchNode(depth, WTM, boardPos, lm, WKPos, BKPos, alpha, beta, hash, e
 
         // A cheap evaluation or exchange estimate cannot rule out a
         // forcing check. Verify that on the resulting board before pruning.
-        const advancedPawn = pieceType(move.piece) === Pawn &&
-            (WTM ? move.posTo >= 40 : move.posTo < 24);
-        const prune = canPruneByEval && i > 0 && !move.isPromoted && !move.isCastle && !advancedPawn &&
+        const forcingPawn = pieceType(move.piece) === Pawn &&
+            ((WTM ? move.posTo >= 40 : move.posTo < 24) || (isQuiet && pawnThreat(move, boardPos, WTM)));
+        // A threatened queen may have only one quiet retreat. Check once per
+        // node, and only if a late queen move could otherwise be discarded.
+        const queenMove = isQuiet && i > 0 && pieceType(move.piece) === Queen &&
+            (canPruneByEval || depth >= 3);
+        if (queenMove && queenSquare !== move.pos) {
+            queenSquare = move.pos;
+            queenAttacked = isSquareAttacked(boardPos, queenSquare, color);
+        }
+        const retreat = queenMove && queenAttacked;
+        const prune = !retreat && canPruneByEval && i > 0 && !move.isPromoted && !move.isCastle && !forcingPawn &&
             (isQuiet ? (staticEval + FUTILITY_MARGIN_BASE + FUTILITY_MARGIN_PER_DEPTH * depth <= alpha ||
                 i >= LMP_BASE + LMP_SCALE * depth * depth) : move.moveScoreGuess < 0);
 
@@ -1095,8 +1165,8 @@ function SearchNode(depth, WTM, boardPos, lm, WKPos, BKPos, alpha, beta, hash, e
         // is the wrong direction). Checks always keep their full depth.
         const LMR_MIN_DEPTH = 3;
         const LMR_MIN_MOVE_INDEX = 3;
-        const canReduce = i >= LMR_MIN_MOVE_INDEX && depth >= LMR_MIN_DEPTH &&
-            !inCheck && isQuiet && !move.isCastle && !advancedPawn;
+        const canReduce = !retreat && i >= LMR_MIN_MOVE_INDEX && depth >= LMR_MIN_DEPTH &&
+            !inCheck && isQuiet && !move.isCastle && !forcingPawn;
         let reduction = 0;
         if (canReduce) {
             reduction = i >= 6 && depth >= 5 ? 2 : 1;
@@ -1105,6 +1175,9 @@ function SearchNode(depth, WTM, boardPos, lm, WKPos, BKPos, alpha, beta, hash, e
             if (move.moveScoreGuess >= 12) reduction--;
             reduction = Math.min(depth - 2, reduction);
         }
+
+        const checkCandidate = (prune || reduction) && mayGiveCheck(move, WTM ? BKPos : WKPos);
+        if (prune && !checkCandidate) continue;
 
         // Make/unmake: boardPos is ONE shared, mutable array for the whole
         // search tree (not a clone per move) -- makeMove mutates it in
@@ -1115,7 +1188,7 @@ function SearchNode(depth, WTM, boardPos, lm, WKPos, BKPos, alpha, beta, hash, e
         let evalScore;
         const undo = makeMove(move, boardPos);
         try {
-            if (prune || reduction) {
+            if (checkCandidate) {
                 const checking = isSquareAttacked(boardPos, WTM ? BKPos : WKPos, WTM ? White : Black);
                 if (prune && !checking) continue;
                 if (checking) reduction = 0;
@@ -1280,7 +1353,7 @@ function SearchAllCapture(WTM, boardPos, lm, WKPos, BKPos, alpha, beta, ply, qCh
     // unconditionally would mean generating full move lists at every single
     // quiescence node, defeating the point of a captures-only search.
     if (inCheck) {
-        const replies = sortMoves(getAllMoves(WTM, boardPos, lm, WKPos, BKPos), boardPos, opponentColor, null);
+        const replies = sortMoves(getAllMoves(WTM, boardPos, lm, WKPos, BKPos, true), boardPos, opponentColor, null);
         if (replies.length === 0) {
             return -(MATE_SCORE - ply);
         }
@@ -1440,6 +1513,7 @@ function seeCapture(boardPos, move) {
 }
 
 const orderingTables = [null, pawnMap, knightMap, bishopMap, rookMap, queenMap, kingMapMiddle];
+const endgameTables = [null, pawnMapEnd, knightMap, bishopMap, rookMapEnd, queenMap, kingMapEnd];
 
 function sortMoves(moveList, boardPos, defenderColor, ply) {
     const enemyPawns = boardPos ? syncBitboards(boardPos).piece[defenderColor][Pawn] : null;
@@ -1473,6 +1547,9 @@ function sortMoves(moveList, boardPos, defenderColor, ply) {
             const flip = pieceColor(move.piece) === White ? 56 : 0;
             const positionalGain = table[move.posTo ^ flip] - table[move.pos ^ flip];
             moveScoreGuess = historyTable[historyIndex(move)] / 50 + positionalGain / 20;
+            if (boardPos && movePieceType === Pawn && pawnThreat(move, boardPos, flip !== 0)) {
+                moveScoreGuess += 8;
+            }
             if (killers && (moveEquals(move, killers[0]) || moveEquals(move, killers[1]))) {
                 moveScoreGuess += 15;
             }
@@ -1490,7 +1567,16 @@ function sortMoves(moveList, boardPos, defenderColor, ply) {
         move.moveScoreGuess = moveScoreGuess;
     }
 
-    moveList.sort((a, b) => b.moveScoreGuess - a.moveScoreGuess);
+    // Short, often nearly ordered lists. Keep equal scores in generation order.
+    for (let i = 1; i < moveList.length; i++) {
+        const move = moveList[i];
+        let j = i;
+        while (j && moveList[j - 1].moveScoreGuess < move.moveScoreGuess) {
+            moveList[j] = moveList[j - 1];
+            j--;
+        }
+        moveList[j] = move;
+    }
 
     return moveList;
 }
@@ -1558,6 +1644,8 @@ function playAi() {
 // Organized by opening family / ECO-ish grouping, with named comments.
 
 const openingBookLines = [
+    "g1f3 d7d5 g2g3 g7g6 d2d4 g8f6 f1g2 f8g7 e1g1 e8g8 c2c4",
+    "g1f3 d7d5 g2g3 g7g6 d2d4 f8g7 f1g2 g8f6 e1g1 e8g8 c2c4",
 
     // =========================================================
     // 1. e4 e5 — Open Games
@@ -2043,7 +2131,7 @@ function* searchIterations(options) {
                     const hash = updateHashForMove(rootHash, move, rootRights, board);
                     const quiet = !move.attPiece && !move.isCastle && !move.isPromoted &&
                         !(pieceType(move.piece) === Pawn && (whiteToMove ? move.posTo >= 40 : move.posTo < 24));
-                    const reducible = reduceRoot && quiet &&
+                    const reducible = reduceRoot && quiet && !pawnThreat(move, boardPosition, whiteToMove) &&
                         !isSquareAttacked(board, whiteToMove ? bk : wk, whiteToMove ? White : Black);
                     child = { board, wk, bk, hash, reducible, nodes: 0 };
                     children.set(key, child);

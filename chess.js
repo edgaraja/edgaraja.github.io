@@ -555,7 +555,7 @@ function getUndoSlot(depth) {
     while (undoPool.length <= depth) {
         undoPool.push({
             squares: [0, 0, 0, 0], pieces: [null, null, null, null], count: 0,
-            // Flat replay log of every (bitboard-bucket-reference, square) XOR
+            // Special moves use a flat replay log of (bucket, square) XORs
             // makeMove performed on board.__liveBB, in order. unmakeMove just
             // replays it -- XOR is its own inverse, so re-toggling the exact
             // same (bucket, square) pairs always restores the prior state,
@@ -581,6 +581,35 @@ function touchBB(undo, bb, sq) {
 
 function colorOccupancyBB(liveBB, color) {
     return color === White ? liveBB.white : liveBB.black;
+}
+
+// Normal moves and captures need only the two saved squares. XOR the same
+// masks on make and unmake without building a six- or nine-entry undo log.
+function toggleOrdinaryMove(bb, undo) {
+    const from = undo.squares[0], to = undo.squares[1];
+    const mover = undo.pieces[0], victim = undo.pieces[1];
+    const pieces = bb.piece[mover & 24][mover & 7];
+    const own = colorOccupancyBB(bb, mover & 24);
+    const srcLo = from < 32 ? 1 << from : 0, srcHi = from < 32 ? 0 : 1 << from;
+    const dstLo = to < 32 ? 1 << to : 0, dstHi = to < 32 ? 0 : 1 << to;
+    const lo = srcLo ^ dstLo, hi = srcHi ^ dstHi;
+    pieces.lo ^= lo;
+    pieces.hi ^= hi;
+    own.lo ^= lo;
+    own.hi ^= hi;
+    if (victim & 7) {
+        const captured = bb.piece[victim & 24][victim & 7];
+        const enemy = colorOccupancyBB(bb, victim & 24);
+        captured.lo ^= dstLo;
+        captured.hi ^= dstHi;
+        enemy.lo ^= dstLo;
+        enemy.hi ^= dstHi;
+        bb.all.lo ^= srcLo;
+        bb.all.hi ^= srcHi;
+    } else {
+        bb.all.lo ^= lo;
+        bb.all.hi ^= hi;
+    }
 }
 
 // Applies `move` to `board` IN PLACE (unlike moveToBoard, which clones) and
@@ -616,20 +645,7 @@ function makeMove(move, board) {
         board[move.pos] = EMPTY_PIECE;
         board[move.posTo] = move.piece;
 
-        const moverPieceBB = bb.piece[((move.piece) & 24)][((move.piece) & 7)];
-        const moverColorBB = colorOccupancyBB(bb, ((move.piece) & 24));
-        touchBB(undo, moverPieceBB, move.pos);
-        touchBB(undo, moverColorBB, move.pos);
-        touchBB(undo, bb.all, move.pos);
-        const captured = undo.pieces[1];
-        if (((captured) & 7) !== None) {
-            touchBB(undo, bb.piece[((captured) & 24)][((captured) & 7)], move.posTo);
-            touchBB(undo, colorOccupancyBB(bb, ((captured) & 24)), move.posTo);
-            touchBB(undo, bb.all, move.posTo);
-        }
-        touchBB(undo, moverPieceBB, move.posTo);
-        touchBB(undo, moverColorBB, move.posTo);
-        touchBB(undo, bb.all, move.posTo);
+        toggleOrdinaryMove(bb, undo);
     } else if (move.isEnp) {
         undo.count = 3;
         undo.squares[0] = move.pos; undo.pieces[0] = board[move.pos];
@@ -722,6 +738,7 @@ function unmakeMove(undo, board) {
     for (let i = 0; i < undo.count; i++) {
         board[undo.squares[i]] = undo.pieces[i];
     }
+    if (!undo.bbCount) toggleOrdinaryMove(board.__liveBB, undo);
     for (let i = 0; i < undo.bbCount; i++) {
         const bucket = undo.bbRefs[i], sq = undo.bbSquares[i];
         if (sq < 32) bucket.lo ^= (1 << sq);
@@ -2183,7 +2200,7 @@ function showMove() {
     }
 }
 
-function getAllMoves(WTM, boardPos, lm, WKPos, BKPos) {
+function getAllMoves(WTM, boardPos, lm, WKPos, BKPos, knownCheck) {
     let moveList = [];
     let color;
     if (WTM) {
@@ -2194,7 +2211,7 @@ function getAllMoves(WTM, boardPos, lm, WKPos, BKPos) {
 
     const ownKingPos = WTM ? WKPos : BKPos;
     const enemyColor = WTM ? Black : White;
-    currentKingInCheck = isSquareAttacked(boardPos, ownKingPos, enemyColor);
+    currentKingInCheck = knownCheck ?? isSquareAttacked(boardPos, ownKingPos, enemyColor);
     currentPinnedMap = currentKingInCheck ? null : computePinnedPieces(boardPos, ownKingPos, color);
 
     // Only the side to move's own pieces can generate a move -- skip
@@ -2203,9 +2220,14 @@ function getAllMoves(WTM, boardPos, lm, WKPos, BKPos) {
     // for an enemy piece was a wasted call + array allocation every time). Push
     // into one array instead of `moveList.concat(...)`, which reassigned
     // and copied the whole accumulated list on every single piece.
-    for (let sq = 0; sq < 64; sq++) {
+    const bb = syncBitboards(boardPos);
+    const own = WTM ? bb.white : bb.black;
+    let lo = own.lo, hi = own.hi;
+    while (lo || hi) {
+        const sq = lo ? bitScanForward32(lo) : 32 + bitScanForward32(hi);
+        if (lo) lo &= lo - 1;
+        else hi &= hi - 1;
         const piece = boardPos[sq];
-        if (((piece) & 24) !== color) continue;
         let pieceMoves;
         if (((piece) & 7) == Pawn) {
             pieceMoves = getPawnMoves(sq, piece, color, boardPos, WKPos, BKPos, lm);

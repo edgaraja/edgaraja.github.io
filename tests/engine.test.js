@@ -211,6 +211,50 @@ vm.runInContext(`
     }
 `, engine);
 
+check("the Reti book contests the center after the double fianchetto setup", `
+    loadPosition(defaultFEN);
+    let board = boardPosition, lm = lastMove, white = true;
+    for (const uci of ["g1f3", "d7d5", "g2g3", "g7g6"]) {
+        lm = getAllMoves(white, board, lm, 4, 60).find(m => sqName(m.pos) + sqName(m.posTo) === uci);
+        board = moveToBoard(lm, board);
+        white = !white;
+    }
+    const move = getBookMove(board, true, lm, 4, 60);
+    assert.equal(sqName(move.pos) + sqName(move.posTo), "d2d4");
+`);
+
+check("forcing pawn pushes attack either color without wrapping files", `
+    const push = (to, white) => pawnThreat({piece: Pawn | (white ? White : Black),
+        posTo: sqFromAlgebraic(to)}, boardPosition, white);
+    loadPosition("6k1/8/4q3/8/3P4/8/8/6K1");
+    assert.ok(push("d5", true));
+    assert.ok(!push("a5", true));
+    loadPosition("6k1/8/8/3p4/8/2N5/8/6K1");
+    assert.ok(push("d4", false));
+    loadPosition("6k1/8/8/7q/P7/8/8/6K1");
+    assert.ok(!push("a5", true));
+`);
+
+check("the pruning filter preserves checks including discoveries and special moves", `
+    for (const fen of [
+        "4k3/8/8/8/8/8/4N3/K3R3",
+        "5k2/8/8/8/8/8/8/4K2R",
+        "7k/3P4/8/8/8/8/8/4K3",
+        "4k3/8/8/2B5/6Q1/8/8/4K3"
+    ]) {
+        loadPosition(fen);
+        let checks = 0;
+        for (const move of getAllMoves(true, boardPosition, lastMove, WhiteKingPos, BlackKingPos)) {
+            if (isSquareAttacked(moveToBoard(move, boardPosition), BlackKingPos, White)) {
+                assert.ok(mayGiveCheck(move, BlackKingPos));
+                checks++;
+            }
+        }
+        assert.ok(checks > 0);
+    }
+    assert.ok(mayGiveCheck({isEnp: true}, 60));
+`);
+
 check("sliding tables match independent rays for every blocker combination", `
     for (const [attacks, dirs] of [
         [rookAttacks, [[1,0],[-1,0],[0,1],[0,-1]]],
@@ -395,6 +439,29 @@ check("the square rule requires a clear path and no defending piece", `
         16, BlackKingPos, WhiteKingPos, 0), runaway);
 `);
 
+check("coordinated king pressure increases when the defender blocks escape squares", `
+    function attack(fen) {
+        loadPosition(fen);
+        const bb = syncBitboards(boardPosition);
+        const p = pawnStructure(bb);
+        return positionalScore(boardPosition, bb, White, p.white, p.black,
+            WhiteKingPos, BlackKingPos, 1);
+    }
+    // Both attackers target h7. Black's rooks occupy f8 and g7 without
+    // changing either attacker's mobility.
+    assert.ok(attack("5rk1/6r1/8/7Q/8/3B4/8/K7") >
+        attack("6k1/8/8/7Q/8/3B4/8/K7"));
+`);
+
+check("positional bonuses are symmetric under color and rank reversal", `
+    const fen = "r5k1/5pp1/4b3/P2p4/3PN3/2B5/5PP1/2R3K1";
+    loadPosition(fen);
+    const score = Evaluate(true, boardPosition);
+    loadPosition(fen.split("/").reverse().join("/").replace(/[a-z]/gi,
+        c => c === c.toUpperCase() ? c.toLowerCase() : c.toUpperCase()));
+    assert.ok(Math.abs(score - Evaluate(false, boardPosition)) < 1e-9);
+`);
+
 check("the initiative bonus is independent of color and fades in pawn endings", `
     for (const [fen, expected] of [
         [defaultFEN, 0.18],
@@ -431,6 +498,34 @@ check("the positional evaluation respects color symmetry and live board updates"
             unmakeMove(undo, board);
         }
     }
+`);
+
+check("nested make and undo restore occupancy and piece values across both board halves", `
+    loadPosition("r3k2r/ppp2ppp/2n1b3/3p4/4P3/2N1B3/PPP2PPP/R3K2R");
+    const board = boardPosition.slice();
+    board.__liveBB = syncBitboards(board);
+    board.__liveEval = computeLiveEval(board);
+    function verify() {
+        assert.deepEqual(board.__liveBB, syncBitboards(board.slice()));
+        assert.deepEqual(board.__liveEval, computeLiveEval(board));
+    }
+    function visit(white, lm, wk, bk, depth) {
+        for (const move of getAllMoves(white, board, lm, wk, bk)) {
+            const undo = makeMove(move, board);
+            try {
+                verify();
+                if (depth > 1) {
+                    const king = pieceType(move.piece) === King;
+                    visit(!white, move, king && white ? move.posTo : wk,
+                        king && !white ? move.posTo : bk, depth - 1);
+                }
+            } finally {
+                unmakeMove(undo, board);
+            }
+            verify();
+        }
+    }
+    visit(true, lastMove, WhiteKingPos, BlackKingPos, 2);
 `);
 
 check("tactical pawn moves match legal captures and promotions for both sides", `

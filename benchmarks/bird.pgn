@@ -1,0 +1,16 @@
+[Event "Play vs Bot"]
+[Site "Chess.com"]
+[Date "2026.12.22"]
+[Round "-"]
+[White "White"]
+[Black "Black"]
+[Result "1-0"]
+
+1. f4 Nf6 2. e3 d5 3. d4 Bf5 4. Bd3 e6 5. Bxf5 exf5 6. Nf3 Bd6 7. O-O O-O
+8. Qd3 Qd7 9. a3 c6 10. Ne5 Qc8 11. c4 dxc4 12. Nxc4 Bc7 13. Nbd2 g6
+14. Nf3 Ne4 15. Bd2 Nd7 16. Rac1 Ndf6 17. Rfd1 Nd5 18. Qb3 Kg7
+19. Be1 Rd8 20. Rc2 Rb8 21. Rdc1 Qd7 22. Bb4 f6 23. Be1 Re8 24. Bb4 h6
+25. h3 g5 26. fxg5 hxg5 27. Qd3 g4 28. hxg4 fxg4 29. Nfe5 Qf5 30. Rf1 Qh7
+31. Nd2 fxe5 $6 32. Nxe4 Re6 $4 33. Rf7+ $3 Kxf7 34. Ng5+ Kf6
+35. Qxh7 Kxg5 36. e4 Nf4 37. Be7+ Rf6 38. Qg7+ Ng6 39. g3 Bb6
+40. Bxf6+ Kh5 41. Qh7# 1-0

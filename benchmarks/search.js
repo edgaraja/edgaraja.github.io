@@ -1,4 +1,4 @@
-// Run with node --no-turbofan benchmarks/search.js [rounds] [engine-directory]. One single-threaded engine,
+// Run with node --no-turbofan benchmarks/search.js [rounds] [engine-directory] [extra-plies]. One single-threaded engine,
 // no book, fixed depth, fresh position history and cold caches per sample.
 const fs = require("node:fs");
 const path = require("node:path");
@@ -6,6 +6,8 @@ const vm = require("node:vm");
 const { performance } = require("node:perf_hooks");
 
 const rounds = Number(process.argv[2] ?? 3);
+const extra = Number(process.argv[4] ?? 0);
+if (!Number.isSafeInteger(extra) || extra < 0) throw Error("Use a nonnegative integer for extra plies");
 if (!Number.isSafeInteger(rounds) || rounds < 1) throw Error("Use a positive integer for rounds");
 const context = vm.createContext({ console, performance });
 const engineDir = process.argv[3] ? path.resolve(process.argv[3]) : path.join(__dirname, "..");
@@ -33,9 +35,9 @@ const run = vm.runInContext(`
 `, context);
 
 const cases = [
-    ["Opening", "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR", true, 5],
-    ["Middlegame", "r1bq1rk1/ppp2ppp/2np1n2/2b1p3/2B1P3/2NP1N2/PPP2PPP/R1BQ1RK1", false, 4],
-    ["Endgame", "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8", true, 6],
+    ["Opening", "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR", true, 5 + extra],
+    ["Middlegame", "r1bq1rk1/ppp2ppp/2np1n2/2b1p3/2B1P3/2NP1N2/PPP2PPP/R1BQ1RK1", false, 4 + extra],
+    ["Endgame", "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8", true, 6 + extra],
 ];
 const samples = cases.map(() => []);
 for (let round = 0; round <= rounds; round++) {

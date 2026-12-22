@@ -5,7 +5,7 @@ const vm = require("node:vm");
 const readline = require("node:readline");
 
 const root = process.argv[2] || path.join(__dirname, "..");
-const workers = Number(process.argv[3] || 0);
+const workers = require.main === module ? Number(process.argv[3] || 0) : 0;
 for (const file of ["chess.js", "bitboard.js", "ai.js", "getcapture.js"]) {
     vm.runInThisContext(fs.readFileSync(path.join(root, file), "utf8"), { filename: file });
 }
@@ -105,4 +105,16 @@ async function command(line) {
     }
 }
 
-main().catch(error => { console.error(error); process.exit(1); });
+if (require.main === module) {
+    main().catch(error => { console.error(error); process.exit(1); });
+} else {
+    module.exports = function timedSearch(moves, ms) {
+        reset();
+        position(moves);
+        const start = performance.now();
+        const deadline = Date.now() + ms;
+        const move = playAi2({ skipBook: true, deadline, hardDeadline: deadline, shortClock: true });
+        return { elapsed: performance.now() - start, nodes: lastSearchNodes,
+            depth: lastSearchDepth, move: uci(move) };
+    };
+}

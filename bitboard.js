@@ -445,13 +445,21 @@ function bbIsSquareAttacked(boardPos, square, byColor) {
 
     const rook = bb.piece[byColor][Rook], queen = bb.piece[byColor][Queen];
     const rookQueenLo = rook.lo | queen.lo, rookQueenHi = rook.hi | queen.hi;
-    const rookAtk = rookAttacks(square, bb.all);
-    if ((rookAtk.lo & rookQueenLo) !== 0 || (rookAtk.hi & rookQueenHi) !== 0) return true;
+    // Most king probes have no aligned slider. Only look up blockers
+    // when a rook, bishop or queen actually lies on a relevant ray.
+    const straight = STRAIGHT_MASK[square];
+    if ((straight.lo & rookQueenLo) | (straight.hi & rookQueenHi)) {
+        const rookAtk = rookAttacks(square, bb.all);
+        if ((rookAtk.lo & rookQueenLo) | (rookAtk.hi & rookQueenHi)) return true;
+    }
 
     const bishop = bb.piece[byColor][Bishop];
     const bishopQueenLo = bishop.lo | queen.lo, bishopQueenHi = bishop.hi | queen.hi;
-    const bishopAtk = bishopAttacks(square, bb.all);
-    if ((bishopAtk.lo & bishopQueenLo) !== 0 || (bishopAtk.hi & bishopQueenHi) !== 0) return true;
+    const diagonal = DIAGONAL_MASK[square];
+    if ((diagonal.lo & bishopQueenLo) | (diagonal.hi & bishopQueenHi)) {
+        const bishopAtk = bishopAttacks(square, bb.all);
+        if ((bishopAtk.lo & bishopQueenLo) | (bishopAtk.hi & bishopQueenHi)) return true;
+    }
 
     return false;
 }

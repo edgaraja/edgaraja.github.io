@@ -1,0 +1,17 @@
+[Event "Casual Game"]
+[Site "edgaraja.github.io"]
+[Date "2026.12.22"]
+[Round "-"]
+[White "Edgar Chess"]
+[Black "Stockfish 17.1 Lite (2700)"]
+[Result "0-1"]
+
+1. Nf3 d5 2. g3 g6 3. Nc3 d4 4. Ne4 f5 5. Nc5 Nc6
+6. e3 dxe3 7. fxe3 Qd5 8. Na4 Bd7 9. Nc3 Qf7 10. d4 Bg7 11. Bg2 e5
+12. Nxe5 Nxe5 13. Bxb7 Bc6 14. Bxa8 Bxa8 15. O-O Nd7 16. a3 Nh6
+17. Qd3 Ng4 18. h3 Ngf6 19. Qa6 O-O 20. Qxa7 Qe6 21. Qxc7 g5
+22. a4 f4 23. g4 Ne4 24. a5 Ng3 25. Rd1 Ne2+ 26. Nxe2 Qd5 27. e4 Qxe4
+28. Kf2 Qg2+ 29. Ke1 Re8 30. Qc4+ Bd5 31. Qd3 Bf3 32. Kd2 Bxe2
+33. Rg1 Qf2 34. Kc3 Bxd3 35. cxd3 Qxg1 36. Kb3 Qxd4 37. Ka2 Re1
+38. h4 Rxc1 39. Ka3 Nb6 40. axb6 Rc8 41. b7 Qa7+ 42. Kb3 Qxb7+
+43. Ka2 Qxb2# 0-1

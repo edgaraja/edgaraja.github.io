@@ -1,6 +1,37 @@
 # Chess engine benchmarks
 
-See the [improvement plan and measured results](IMPROVEMENTS.md).
+See the [improvement plan and measured results](IMPROVEMENTS.md) and the
+[Reti game follow-up](RETI.md).
+
+## Replaying the December 22 Reti game
+
+Run these commands from the repository root after installing benchmark dependencies.
+
+```sh
+node benchmarks/replay-reti.js . 100 16
+node benchmarks/replay-reti.js . 200 16
+node --no-turbofan benchmarks/search.js 5 . 2
+```
+
+The replay starts a fresh single-threaded search at each of six White decisions.
+It preserves the game's move history, skips the opening book, and compares
+Edgar's choice with the bundled Stockfish 17.1 Lite at the specified depth.
+Scores before and after each decision come from independent searches from
+White's perspective. They can differ even when the engines agree.
+The final argument to `search.js` adds plies to all three fixed-depth cases.
+Use zero or omit it for the original suite. Replace `.` with another engine
+directory to measure a saved version.
+
+## Nodes per move at fixed time
+
+Run `node --no-turbofan benchmarks/throughput.js . 3` to measure three
+rounds at 100 and 200 ms. Replace `.` with a baseline directory to compare.
+The script warms up one single-threaded engine, then resets position history
+and caches before each search. The ten positions include the starting board,
+six decisions from the game and three independent openings. The clock excludes
+game reconstruction and includes the interrupted iteration. The counter uses
+the engine's existing search and quiescence counts. Compare nodes per move
+and actual elapsed time together. Run versions sequentially on an idle machine.
 
 ## Automated Elo matches
 
