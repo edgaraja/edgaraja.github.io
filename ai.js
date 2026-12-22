@@ -1831,8 +1831,8 @@ compileOpeningBook();
 
 // Browser searches coordinate their base and maximum budgets across workers.
 // Standalone callers such as the Elo runner can set both deadlines explicitly.
-let AI_BASE_TIME_MS = 3000;
-let AI_MAX_TIME_MS = 6000;
+let AI_BASE_TIME_MS = 1000;
+let AI_MAX_TIME_MS = 2 * AI_BASE_TIME_MS;
 const AI_EXTEND_MIN_DEPTH = 4; // don't react to instability before this -- shallow iterations are cheap and naturally noisy
 
 let lastSearchDepth = 0;

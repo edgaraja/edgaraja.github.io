@@ -10,7 +10,7 @@ These IDs are benchmark fingerprints of the four core scripts.
 Each version played both colors from the same 40 openings in
 `validation.json`. The candidate was frozen before its validation matches.
 The ratings are relative to Stockfish 19 WASM in this Node.js setup. The
-browser's default three-second setting has no measured rating.
+browser's default one-second setting has no measured rating.
 
 | Base time | Stockfish levels | Games per version | Original Elo | Final Elo | Change | Final W/D/L | Final 95% interval |
 |---|---|---:|---:|---:|---:|---:|---:|

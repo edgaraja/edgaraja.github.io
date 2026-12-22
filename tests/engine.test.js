@@ -45,6 +45,16 @@ function check(name, source) {
     test(name, () => vm.runInContext("(() => {" + source + "})()", engine));
 }
 
+test("the default clock starts at one second and allows a two-second extension limit", () => {
+    vm.runInContext(`
+        assert.equal(AI_BASE_TIME_MS, 1000);
+        assert.equal(AI_MAX_TIME_MS, 2000);
+        setThinkTimeSeconds(3);
+        assert.equal(AI_BASE_TIME_MS, 3000);
+        assert.equal(AI_MAX_TIME_MS, 6000);
+    `, createEngine());
+});
+
 check("the adaptive clock requires stable scores and honors the maximum budget", `
     const a = { pos: 1, posTo: 18 }, b = { pos: 6, posTo: 21 };
     const history = [
