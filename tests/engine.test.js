@@ -651,8 +651,8 @@ check("undo as Black preserves the AI opener and takes back a complete exchange"
     }
 `);
 
-test("Stockfish Lite plays legal replies with the selected Elo and millisecond budget", async () => {
-    const page = createEngine(true, "?ms=75&opponent=stockfish&elo=1725");
+function stockfishPage(search) {
+    const page = createEngine(true, search);
     const commands = [];
     page.clearTimeout = clearTimeout;
     page.Worker = class {
@@ -670,12 +670,18 @@ test("Stockfish Lite plays legal replies with the selected Elo and millisecond b
         terminate() { this.child.kill(); }
     };
     vm.runInContext(fs.readFileSync(path.join(__dirname, "..", "stockfish-game.js"), "utf8"), page);
+    return { page, commands };
+}
+
+test("Stockfish Lite plays legal replies with the selected Elo and millisecond budget", async () => {
+    const { page, commands } = stockfishPage("?ms=75&opponent=stockfish&elo=1725");
     await vm.runInContext(`
         (async () => {
             document.getElementById = () => ({ getAttribute() {}, classList: { add() {} } });
             removeShowedMove2 = showPiece = renderMoveHistory = () => {};
             removeEventListener = () => {};
-            stockfishGame = new StockfishGame(1725);
+            configureMatch(new URLSearchParams(window.location.search));
+            const stockfishGame = stockfishPlayers.black;
             const scores = [];
             stockfishGame.comparison = {
                 start(ms) { assert.equal(ms, 75); },
@@ -702,6 +708,49 @@ test("Stockfish Lite plays legal replies with the selected Elo and millisecond b
         "ucinewgame", "isready", "position startpos moves e2e4", "go movetime 75"
     ]);
     assert.equal(commands[7].split(" ").length, 6);
+});
+
+test("each player can independently be human, Edgar or Stockfish", () => {
+    const { page } = stockfishPage("");
+    vm.runInContext(`
+        const choices = ["human", "ai", "stockfish"];
+        for (const white of choices) for (const black of choices) {
+            configureMatch(new URLSearchParams({ white, black, whiteElo: 1320, blackElo: 3190 }));
+            assert.equal(playAsW, white === "human");
+            assert.equal(playAsB, black === "human");
+            assert.equal(stockfishPlayers.white?.elo, white === "stockfish" ? 1320 : undefined);
+            assert.equal(stockfishPlayers.black?.elo, black === "stockfish" ? 3190 : undefined);
+            assert.equal(undoCount(), playAsW && playAsB ? 1 : 2);
+        }
+    `, page);
+});
+
+test("two Stockfish players use separate ratings and the same move history", async () => {
+    const { page, commands } = stockfishPage("?white=stockfish&whiteElo=1500&black=stockfish&blackElo=2200&ms=75");
+    await vm.runInContext(`
+        (async () => {
+            document.getElementById = () => ({ getAttribute() {}, classList: { add() {} } });
+            removeShowedMove2 = showPiece = renderMoveHistory = removeEventListener = () => {};
+            engineLiveInfoPanel = {};
+            configureMatch(new URLSearchParams(window.location.search));
+            const { white, black } = stockfishPlayers;
+            try {
+                await playAiTurn();
+                await playAiTurn();
+                assert.equal(white.moves.length, 2);
+                assert.deepEqual(white.moves, black.moves);
+                assert.match(currentPGN("*"), /White "Stockfish.*1500/);
+                assert.match(currentPGN("*"), /Black "Stockfish.*2200/);
+            } finally {
+                white.close();
+                black.close();
+            }
+        })()
+    `, page);
+    assert.ok(commands.includes("position startpos"));
+    assert.deepEqual(commands.filter(c => c.includes("UCI_Elo")), [
+        "setoption name UCI_Elo value 1500", "setoption name UCI_Elo value 2200"
+    ]);
 });
 
 test("comparison uses White's perspective, exact main lines and matching positions", () => {

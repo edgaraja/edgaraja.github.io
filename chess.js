@@ -1278,7 +1278,13 @@ function removeEventListener() {
     }
 }
 
-let stockfishGame = null;
+const stockfishPlayers = { white: null, black: null };
+
+function playerName(side) {
+    const fish = stockfishPlayers[side];
+    if (fish) return "Stockfish 17.1 Lite (" + fish.elo + ")";
+    return (side === "white" ? playAsW : playAsB) ? "Player" : "Edgar Chess";
+}
 const gameStart = new Date();
 
 function currentPGN(result) {
@@ -1286,8 +1292,8 @@ function currentPGN(result) {
         .map(value => String(value).padStart(2, "0")).join(".");
     const tags = {
         Event: "Casual Game", Site: "edgaraja.github.io", Date: date, Round: "-",
-        White: playAsW ? "Player" : "Edgar Chess",
-        Black: stockfishGame ? "Stockfish 17.1 Lite (" + stockfishGame.elo + ")" : playAsB ? "Player" : "Edgar Chess",
+        White: playerName("white"),
+        Black: playerName("black"),
         Result: result
     };
     const headers = Object.entries(tags).map(([key, value]) => '[' + key + ' "' + value + '"]');
@@ -1303,6 +1309,7 @@ function currentPGN(result) {
 
 function showGameOver(msg, result = "1/2-1/2") {
     gameOver = true;
+    for (const fish of Object.values(stockfishPlayers)) fish?.close();
     var overlay = document.createElement("div");
     overlay.className = "game-over-overlay";
     var box = document.createElement("div");
@@ -1474,6 +1481,15 @@ async function playAiTurn(prediction = null) {
     aiThinking = true;
     setUndoEnabled(false);
     try {
+        const fish = stockfishPlayers[whiteToMove ? "white" : "black"];
+        if (fish) {
+            engineLiveInfoPanel.textContent = "Stockfish " + fish.elo + " Elo is thinking";
+            const move = await fish.search(AI_BASE_TIME_MS);
+            aiThinking = false;
+            engineLiveInfoPanel.textContent = "Engine idle";
+            await movePiece(move);
+            return;
+        }
         const result = await requestAiMove(prediction);
         lastSearchDepth = result.lastSearchDepth;
         lastSearchScore = result.lastSearchScore;
@@ -1797,7 +1813,7 @@ async function movePiece(move) {
         whiteToMove = true;
     }
     lastMove = move;
-    setUndoEnabled(isPlayerTurn() && undoStack.length >= 2);
+    setUndoEnabled(isPlayerTurn() && undoStack.length >= undoCount());
     if (((move.piece) & 7) == King) {
         if (((move.piece) & 24) == Black) {
             BlackKingPos = move.posTo;
@@ -1814,7 +1830,7 @@ async function movePiece(move) {
     const attPosForCheck = getAttackedPosition(boardPosition, movedColorWasWhite ? White : Black);
     const opponentKingPos = whiteToMove ? WhiteKingPos : BlackKingPos;
     const givesCheck = isChecked(opponentKingPos, attPosForCheck);
-    if (stockfishGame) stockfishGame.record(move);
+    for (const fish of Object.values(stockfishPlayers)) fish?.record(move);
     moveHistorySAN.push(moveToSAN(move, preMoveLegalForSAN, givesCheck, givesCheck && legalMoves.length === 0));
     renderMoveHistory();
 
@@ -1874,7 +1890,7 @@ async function movePiece(move) {
     }
 
     moveCntr++;
-    if ((playAsW && !whiteToMove) || (playAsB && whiteToMove)) {
+    if ((playAsW || playAsB) && !isPlayerTurn()) {
         await playAiTurn(prediction);
     } else {
         // Genuinely the human's turn again -- either this call just applied
@@ -1896,10 +1912,13 @@ async function movePiece(move) {
     removeEventListener();
 }
 
+function undoCount() {
+    return playAsW && playAsB ? 1 : 2;
+}
+
 function undoMove() {
-    // Only undo a completed human move and reply. Black keeps White's opener.
-    if (aiThinking || !isPlayerTurn() || undoStack.length < 2) return;
-    undoStack.pop();
+    if (aiThinking || !isPlayerTurn() || undoStack.length < undoCount()) return;
+    if (undoCount() === 2) undoStack.pop();
     restoreSnapshot(undoStack.pop());
 }
 
@@ -1928,10 +1947,13 @@ function restoreSnapshot(snap) {
     removeEventListener();
     nextMoves = [];
     showPiece(boardPosition);
-    setUndoEnabled(undoStack.length >= 2);
+    setUndoEnabled(undoStack.length >= undoCount());
     // moveHistorySAN grows in exact lockstep with undoStack (see its
     // declaration) -- truncating to the same length undoes the same moves.
     moveHistorySAN.length = undoStack.length;
+    for (const fish of Object.values(stockfishPlayers)) {
+        if (fish) fish.moves.length = undoStack.length;
+    }
     renderMoveHistory();
 
     // Re-apply the "last move" highlight for whichever move is now on top,
@@ -1951,7 +1973,7 @@ function restoreSnapshot(snap) {
 }
 
 function showedMoveClicked(e) {
-    if (gameOver || aiThinking || e.button !== 0) return;
+    if (gameOver || aiThinking || !isPlayerTurn() || e.button !== 0) return;
     const move = nextMoves[this.getAttribute("moveindex")];
     if (!move.isPromoted) {
         movePiece(move);
@@ -2112,7 +2134,7 @@ function showMove() {
     for (let i = 0; i < 64; i++) {
         let pcs = document.getElementById(i);
         pcs.addEventListener("mousedown", function (e) {
-            if (gameOver) return;
+            if (gameOver || !(playAsW || playAsB)) return;
             if (e.button != 0) return;
             if (aiThinking) {
                 handlePremoveClick(pcs, i);

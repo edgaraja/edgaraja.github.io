@@ -1,3 +1,34 @@
+function configureMatch(options) {
+    for (const side of ["white", "black"]) {
+        const legacy = side === "black" && options.get("opponent") === "stockfish";
+        const type = options.get(side) || (legacy ? "stockfish" : "ai");
+        if (side === "white") playAsW = type === "human";
+        else playAsB = type === "human";
+        stockfishPlayers[side] = type === "stockfish"
+            ? new StockfishGame(Number(options.get(side + "Elo") || (legacy && options.get("elo"))))
+            : null;
+    }
+}
+
+function startMatch(options) {
+    configureMatch(options);
+    const label = document.createElement("strong");
+    label.className = "sidebar-setting-row";
+    label.style.whiteSpace = "pre-line";
+    const names = ["white", "black"].map(side =>
+        playerName(side).replace("Stockfish 17.1 Lite", "Stockfish").replace("Player", "Human"));
+    document.title = names.join(" vs ");
+    label.textContent = "White: " + names[0] + "\nBlack: " + names[1];
+    document.querySelector(".think-time-row").before(label);
+    if (playAsW) return playAsWhite();
+    if (playAsB) return playAsBlack();
+    const { white, black } = stockfishPlayers;
+    if (Boolean(white) !== Boolean(black)) {
+        (white || black).comparison = createScoreComparison(label);
+    }
+    return AivsAi();
+}
+
 function uciMove(move) {
     const suffix = move.isPromoted ? SAN_PIECE_LETTERS[move.promotedTo & 7].toLowerCase() : "";
     return sqName(move.pos) + sqName(move.posTo) + suffix;
@@ -18,7 +49,7 @@ function createScoreComparison(label) {
     const panel = document.createElement("section");
     panel.className = "score-comparison";
     const caption = document.createElement("small");
-    caption.textContent = "Waiting for White's move";
+    caption.textContent = "Waiting for evaluation";
     panel.appendChild(caption);
     label.after(panel);
     evalBarWrapper.style.display = "none";
@@ -58,8 +89,9 @@ function createScoreComparison(label) {
             const comparisonId = ++currentId;
             edgar(null);
             stockfish(null);
-            caption.textContent = "After " + Math.ceil(moveHistorySAN.length / 2) + ". " +
-                moveHistorySAN.at(-1) + " · + White / − Black";
+            const position = moveHistorySAN.length ? "After " + Math.ceil(moveHistorySAN.length / 2)
+                + (moveHistorySAN.length % 2 ? ". " : "... ") + moveHistorySAN.at(-1) : "Start";
+            caption.textContent = position + " · + White / − Black";
             if (!worker) {
                 worker = new Worker("ai-worker.js");
                 worker.onmessage = ({ data }) => {
@@ -116,11 +148,13 @@ class StockfishGame {
             this.worker.postMessage("ucinewgame");
             await this.command("isready", "readyok", 15000);
         }
-        this.worker.postMessage("position startpos moves " + this.moves.join(" "));
+        this.worker.postMessage("position startpos" + (this.moves.length ? " moves " + this.moves.join(" ") : ""));
         this.comparison?.start(ms);
         const best = await this.command("go movetime " + ms, "bestmove", ms + 15000, line => {
             const score = stockfishScore(line, whiteToMove);
-            if (score !== null) this.comparison?.stockfish(score);
+            if (score === null) return;
+            if (this.comparison) this.comparison.stockfish(score);
+            else updateEvalBar(score);
         });
         const legal = getAllMoves(whiteToMove, boardPosition, lastMove, WhiteKingPos, BlackKingPos);
         const move = legal.find(candidate => uciMove(candidate) === best);

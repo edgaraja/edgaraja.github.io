@@ -2174,25 +2174,8 @@ function* searchIterations(options) {
 }
 
 async function AivsAi() {
-    try {
-        while (!gameOver) {
-            if (stockfishGame && !whiteToMove) {
-                aiThinking = true;
-                engineLiveInfoPanel.textContent = "Stockfish " + stockfishGame.elo + " Elo is thinking";
-                const move = await stockfishGame.search(AI_BASE_TIME_MS);
-                aiThinking = false;
-                engineLiveInfoPanel.textContent = "Engine idle";
-                await movePiece(move);
-            } else {
-                await playAiTurn();
-            }
-            if (!gameOver) await sleep(10);
-        }
-    } catch (err) {
-        aiThinking = false;
-        console.error(err);
-        showGameOver("The match stopped. Reload to try again.", false);
-    } finally {
-        if (stockfishGame) stockfishGame.close();
+    while (!gameOver) {
+        await playAiTurn();
+        if (!gameOver) await sleep(10);
     }
 }

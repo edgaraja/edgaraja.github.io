@@ -19,14 +19,14 @@
             h1 {
                 color: #eeeed2;
                 font-size: 42px;
-                margin: 0 0 40px;
+                margin: 0 0 20px;
                 letter-spacing: 2px;
             }
             .menu {
                 display: flex;
                 flex-direction: column;
                 gap: 16px;
-                width: min(320px, 90vw);
+                width: min(380px, 90vw);
                 color: #eeeed2;
             }
             .menu button {
@@ -46,9 +46,13 @@
                 background: #5a7a3a;
             }
             .menu label { display: flex; align-items: center; justify-content: space-between; }
-            .menu input { width: 84px; padding: 8px; font-size: 16px; border: none; border-radius: 5px; }
+            .menu input, .menu select { box-sizing: border-box; width: 132px; padding: 8px; font-size: 16px; border: none; border-radius: 5px; }
             .menu small { line-height: 1.4; margin-top: -8px; }
-            .opponent { padding-top: 18px; border-top: 1px solid #ffffff40; }
+            .menu fieldset { margin: 0; padding: 12px 16px 16px; border: 1px solid #ffffff40; border-radius: 10px; background: #44433f; }
+            .menu legend { padding: 0 6px; font-weight: bold; }
+            .menu fieldset label + label { margin-top: 10px; }
+            .menu fieldset small { color: #ccc; }
+            .menu [hidden] { display: none; }
             .menu a { color: inherit; font-size: 12px; text-align: center; }
         </style>
     </head>
@@ -59,15 +63,50 @@
                 <input type="number" name="ms" min="1" max="30000" value="1000" required>
             </label>
             <small>Edgar can use up to twice the base time in complex positions. Stockfish uses the base time.</small>
-            <button formaction="./PlayAsWhite.html">Play As White</button>
-            <button formaction="./PlayAsBlack.html">Play As Black</button>
-            <button>AI vs AI</button>
-            <label class="opponent">Stockfish target Elo
-                <input type="number" name="elo" min="1320" max="3190" value="1800" required>
-            </label>
-            <small>1320&ndash;3190 &middot; Edgar plays White</small>
-            <button name="opponent" value="stockfish">AI vs Stockfish</button>
+            <fieldset>
+                <legend>White</legend>
+                <label>Player
+                    <select name="white">
+                        <option value="human" selected>Human</option>
+                        <option value="ai">AI (Edgar)</option>
+                        <option value="stockfish">Stockfish</option>
+                    </select>
+                </label>
+                <label hidden>Target Elo
+                    <input type="number" name="whiteElo" min="1320" max="3190" value="1800" required disabled>
+                </label>
+                <small hidden>1320&ndash;3190</small>
+            </fieldset>
+            <fieldset>
+                <legend>Black</legend>
+                <label>Player
+                    <select name="black">
+                        <option value="human">Human</option>
+                        <option value="ai" selected>AI (Edgar)</option>
+                        <option value="stockfish">Stockfish</option>
+                    </select>
+                </label>
+                <label hidden>Target Elo
+                    <input type="number" name="blackElo" min="1320" max="3190" value="1800" required disabled>
+                </label>
+                <small hidden>1320&ndash;3190</small>
+            </fieldset>
+            <button type="submit">Start Game</button>
             <a href="./stockfish/NOTICE.html">Stockfish 17.1 Lite &middot; Source and license</a>
         </form>
+        <script>
+            function syncEloFields() {
+                for (const field of document.querySelectorAll("fieldset")) {
+                    const enabled = field.querySelector("select").value === "stockfish";
+                    const input = field.querySelector("input");
+                    input.disabled = !enabled;
+                    input.closest("label").hidden = !enabled;
+                    field.querySelector("small").hidden = !enabled;
+                }
+            }
+            document.querySelector("form").addEventListener("change", syncEloFields);
+            window.addEventListener("pageshow", syncEloFields);
+            syncEloFields();
+        </script>
     </body>
 </html>
