@@ -1278,7 +1278,37 @@ function removeEventListener() {
     }
 }
 
-function showGameOver(msg) {
+function currentFEN() {
+    const ranks = [];
+    for (let rank = 7; rank >= 0; rank--) {
+        let row = "", empty = 0;
+        for (let file = 0; file < 8; file++) {
+            const piece = boardPosition[rank * 8 + file];
+            if (!piece) {
+                empty++;
+                continue;
+            }
+            if (empty) row += empty;
+            empty = 0;
+            const letter = " pnbrqk"[pieceType(piece)];
+            row += pieceColor(piece) === White ? letter.toUpperCase() : letter;
+        }
+        ranks.push(row + (empty || ""));
+    }
+    let rights = "";
+    for (const [color, home, short, long] of [[White, 0, "K", "Q"], [Black, 56, "k", "q"]]) {
+        if (boardPosition[home + 4] !== (color | King)) continue;
+        if (boardPosition[home + 7] === (color | Rook)) rights += short;
+        if (boardPosition[home] === (color | Rook)) rights += long;
+    }
+    // FEN records every double pawn push, even without a legal capture.
+    const ep = pieceType(lastMove.piece) === Pawn && Math.abs(lastMove.posTo - lastMove.pos) === 16
+        ? sqName((lastMove.pos + lastMove.posTo) / 2) : "-";
+    return [ranks.join("/"), whiteToMove ? "w" : "b", rights || "-", ep,
+        halfMoveClock, 1 + Math.floor(undoStack.length / 2)].join(" ");
+}
+
+function showGameOver(msg, allowCopy = true) {
     gameOver = true;
     var overlay = document.createElement("div");
     overlay.className = "game-over-overlay";
@@ -1291,6 +1321,20 @@ function showGameOver(msg) {
     btn.addEventListener("click", function () { location.reload(); });
     box.appendChild(text);
     box.appendChild(btn);
+    if (allowCopy) {
+        const fen = currentFEN();
+        const copy = document.createElement("button");
+        copy.textContent = "Copy FEN";
+        copy.addEventListener("click", async () => {
+            try {
+                await navigator.clipboard.writeText(fen);
+                copy.textContent = "FEN copied!";
+            } catch {
+                window.prompt("Copy the final FEN manually", fen);
+            }
+        });
+        box.appendChild(copy);
+    }
     overlay.appendChild(box);
     document.body.appendChild(overlay);
 }
@@ -1450,7 +1494,7 @@ async function playAiTurn(prediction = null) {
         aiThinking = false;
         if (engineLiveInfoPanel) engineLiveInfoPanel.textContent = "Engine idle";
         console.error("AI move request failed:", err);
-        showGameOver("The engine stopped. Start a new game to try again.");
+        showGameOver("The engine stopped. Start a new game to try again.", false);
     }
 }
 
@@ -1792,6 +1836,13 @@ async function movePiece(move) {
     }
     showPiece(boardPosition);
 
+    // Include the final move in FEN even on checkmate or stalemate.
+    if (pieceType(move.piece) === Pawn || pieceType(move.attPiece) !== None || move.isEnp) {
+        halfMoveClock = 0;
+    } else {
+        halfMoveClock++;
+    }
+
     // Checkmate / stalemate: legalMoves/givesCheck already computed above
     // (for the SAN suffix) and reused here rather than recomputed.
     if (legalMoves.length === 0) {
@@ -1803,13 +1854,6 @@ async function movePiece(move) {
         return;
     }
 
-
-    // Half-move clock: reset on any pawn move or capture, else increment
-    if (((move.piece) & 7) === Pawn || ((move.attPiece) & 7) !== None || move.isEnp) {
-        halfMoveClock = 0;
-    } else {
-        halfMoveClock++;
-    }
 
     // 50-move rule (100 half-moves = 50 full moves each side)
     if (halfMoveClock >= 100) {

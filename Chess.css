@@ -441,6 +441,12 @@ body {
 }
 
 .game-over-box {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 12px;
+    box-sizing: border-box;
+    max-width: 94vw;
     background: #fff;
     padding: 40px 50px;
     border-radius: 8px;
@@ -450,6 +456,7 @@ body {
 }
 
 .game-over-box p {
+    flex-basis: 100%;
     font-size: 28px;
     margin: 0 0 24px;
     color: #222;
