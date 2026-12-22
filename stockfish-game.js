@@ -17,7 +17,12 @@ function startMatch(options) {
     label.style.whiteSpace = "pre-line";
     const names = ["white", "black"].map(side =>
         playerName(side).replace("Stockfish 17.1 Lite", "Stockfish").replace("Player", "Human"));
-    document.title = names.join(" vs ");
+    document.title = "White: " + names[0] + " vs Black: " + names[1];
+    matchLabel = document.createElement("strong");
+    matchLabel.style.cssText = "color:#eeeed2;font:600 15px/1.5 sans-serif;text-align:center";
+    matchLabel.setAttribute("role", "status");
+    container.prepend(matchLabel);
+    updateMatchLabel();
     label.textContent = "White: " + names[0] + "\nBlack: " + names[1];
     document.querySelector(".think-time-row").before(label);
     if (playAsW) return playAsWhite();
@@ -93,7 +98,7 @@ function createScoreComparison(label) {
                 + (moveHistorySAN.length % 2 ? ". " : "... ") + moveHistorySAN.at(-1) : "Start";
             caption.textContent = position + " · + White / − Black";
             if (!worker) {
-                worker = new Worker("ai-worker.js");
+                worker = new Worker(aiWorkerURL);
                 worker.onmessage = ({ data }) => {
                     if (data.comparisonId === currentId) edgar(data.score);
                 };

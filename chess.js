@@ -59,6 +59,14 @@ var boardFlipped = false;
 var rankLabelEls = [];
 var fileLabelEls = [];
 var searchInfoLabel = null;
+let matchLabel = null;
+function updateMatchLabel() {
+    if (!matchLabel) return;
+    const side = whiteToMove ? "White" : "Black";
+    matchLabel.textContent = document.title + " | " + (gameOver ? "Game over" : side + " to move");
+}
+const aiWorkerURL = "ai-worker.js" + (typeof document !== "undefined" && document.currentScript
+    ? new URL(document.currentScript.src).search : "");
 // One worker per pool slot for root-splitting parallel search (see
 // requestAiMove below): navigator.hardwareConcurrency isn't available
 // inside a Worker's own realm the same way it matters here, so this is only
@@ -1309,6 +1317,7 @@ function currentPGN(result) {
 
 function showGameOver(msg, result = "1/2-1/2") {
     gameOver = true;
+    updateMatchLabel();
     for (const fish of Object.values(stockfishPlayers)) fish?.close();
     var overlay = document.createElement("div");
     overlay.className = "game-over-overlay";
@@ -1536,7 +1545,7 @@ function cancelBackgroundEval() {
 // engine would play before they've committed to their own move.
 function runBackgroundEval() {
     if (backgroundEvalWorker || !isPlayerTurn() || gameOver) return;
-    backgroundEvalWorker = new Worker("ai-worker.js");
+    backgroundEvalWorker = new Worker(aiWorkerURL);
     const deadline = Date.now() + BACKGROUND_EVAL_MAX_MS;
     backgroundEvalWorker.onmessage = function (e) {
         if (this !== backgroundEvalWorker || e.data.type !== "progress") return;
@@ -1558,7 +1567,7 @@ function runBackgroundEval() {
 function renderBackgroundEvalProgress(data) {
     updateEvalBar(data.score);
     if (!engineLiveInfoPanel) return;
-    engineLiveInfoPanel.textContent = "Depth " + data.depth + "\n" + (data.nodes || 0).toLocaleString() + " nodes";
+    engineLiveInfoPanel.textContent = "Board analysis | Depth " + data.depth + "\n" + (data.nodes || 0).toLocaleString() + " nodes";
 }
 
 // Square name for SAN purposes -- deliberately not reusing the existing
@@ -1813,6 +1822,7 @@ async function movePiece(move) {
         whiteToMove = true;
     }
     lastMove = move;
+    updateMatchLabel();
     setUndoEnabled(isPlayerTurn() && undoStack.length >= undoCount());
     if (((move.piece) & 7) == King) {
         if (((move.piece) & 24) == Black) {
@@ -1937,6 +1947,7 @@ function restoreSnapshot(snap) {
     positionHistory = snap.positionHistory;
     moveCntr = snap.moveCntr;
     gameOver = false;
+    updateMatchLabel();
     invalidateBitboardCache(boardPosition);
 
     var overlay = document.querySelector(".game-over-overlay");
@@ -2367,7 +2378,7 @@ if (typeof document !== "undefined") {
             ? Math.max(1, Math.min(navigator.hardwareConcurrency - 1, 6))
             : 1;
     for (let i = 0; i < aiWorkerCount; i++) {
-        const worker = new Worker("ai-worker.js");
+        const worker = new Worker(aiWorkerURL);
         worker.onerror = (function (index) {
             return function (e) {
                 console.error("AI worker error:", e.message, e);

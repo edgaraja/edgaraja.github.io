@@ -1,5 +1,6 @@
 // One search per worker. The coordinator advances all root subsets together.
-importScripts("chess.js", "bitboard.js", "ai.js", "getcapture.js");
+const assetQuery = typeof location === "undefined" ? "" : location.search;
+importScripts(...["chess.js", "bitboard.js", "ai.js", "getcapture.js"].map(file => file + assetQuery));
 
 let iteration = null;
 
