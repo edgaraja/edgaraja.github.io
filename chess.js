@@ -1278,37 +1278,29 @@ function removeEventListener() {
     }
 }
 
-function currentFEN() {
-    const ranks = [];
-    for (let rank = 7; rank >= 0; rank--) {
-        let row = "", empty = 0;
-        for (let file = 0; file < 8; file++) {
-            const piece = boardPosition[rank * 8 + file];
-            if (!piece) {
-                empty++;
-                continue;
-            }
-            if (empty) row += empty;
-            empty = 0;
-            const letter = " pnbrqk"[pieceType(piece)];
-            row += pieceColor(piece) === White ? letter.toUpperCase() : letter;
-        }
-        ranks.push(row + (empty || ""));
+const gameStart = new Date();
+
+function currentPGN(result) {
+    const date = [gameStart.getFullYear(), gameStart.getMonth() + 1, gameStart.getDate()]
+        .map(value => String(value).padStart(2, "0")).join(".");
+    const tags = {
+        Event: "Casual Game", Site: "edgaraja.github.io", Date: date, Round: "-",
+        White: playAsW ? "Player" : "Edgar Chess",
+        Black: playAsB ? "Player" : "Edgar Chess",
+        Result: result
+    };
+    const headers = Object.entries(tags).map(([key, value]) => '[' + key + ' "' + value + '"]');
+    const moves = moveHistorySAN.map((san, i) => i % 2 ? san : (i / 2 + 1) + ". " + san);
+    const lines = [""];
+    for (const token of [...moves, result]) {
+        const last = lines.length - 1;
+        if (lines[last].length + token.length >= 80) lines.push(token);
+        else lines[last] += (lines[last] ? " " : "") + token;
     }
-    let rights = "";
-    for (const [color, home, short, long] of [[White, 0, "K", "Q"], [Black, 56, "k", "q"]]) {
-        if (boardPosition[home + 4] !== (color | King)) continue;
-        if (boardPosition[home + 7] === (color | Rook)) rights += short;
-        if (boardPosition[home] === (color | Rook)) rights += long;
-    }
-    // FEN records every double pawn push, even without a legal capture.
-    const ep = pieceType(lastMove.piece) === Pawn && Math.abs(lastMove.posTo - lastMove.pos) === 16
-        ? sqName((lastMove.pos + lastMove.posTo) / 2) : "-";
-    return [ranks.join("/"), whiteToMove ? "w" : "b", rights || "-", ep,
-        halfMoveClock, 1 + Math.floor(undoStack.length / 2)].join(" ");
+    return [...headers, "", ...lines].join("\n");
 }
 
-function showGameOver(msg, allowCopy = true) {
+function showGameOver(msg, result = "1/2-1/2") {
     gameOver = true;
     var overlay = document.createElement("div");
     overlay.className = "game-over-overlay";
@@ -1321,16 +1313,24 @@ function showGameOver(msg, allowCopy = true) {
     btn.addEventListener("click", function () { location.reload(); });
     box.appendChild(text);
     box.appendChild(btn);
-    if (allowCopy) {
-        const fen = currentFEN();
+    if (result) {
+        const pgn = currentPGN(result);
+        let manual;
         const copy = document.createElement("button");
-        copy.textContent = "Copy FEN";
+        copy.textContent = "Copy PGN";
         copy.addEventListener("click", async () => {
             try {
-                await navigator.clipboard.writeText(fen);
-                copy.textContent = "FEN copied!";
+                await navigator.clipboard.writeText(pgn);
+                copy.textContent = "PGN copied!";
             } catch {
-                window.prompt("Copy the final FEN manually", fen);
+                if (!manual) {
+                    manual = document.createElement("textarea");
+                    manual.readOnly = true;
+                    manual.value = pgn;
+                    manual.setAttribute("aria-label", "Copy PGN manually");
+                    box.appendChild(manual);
+                }
+                manual.select();
             }
         });
         box.appendChild(copy);
@@ -1818,7 +1818,7 @@ async function movePiece(move) {
     const attPosForCheck = getAttackedPosition(boardPosition, movedColorWasWhite ? White : Black);
     const opponentKingPos = whiteToMove ? WhiteKingPos : BlackKingPos;
     const givesCheck = isChecked(opponentKingPos, attPosForCheck);
-    moveHistorySAN.push(moveToSAN(move, preMoveLegalForSAN, givesCheck, legalMoves.length === 0));
+    moveHistorySAN.push(moveToSAN(move, preMoveLegalForSAN, givesCheck, givesCheck && legalMoves.length === 0));
     renderMoveHistory();
 
     removeShowedMove2();
@@ -1836,7 +1836,7 @@ async function movePiece(move) {
     }
     showPiece(boardPosition);
 
-    // Include the final move in FEN even on checkmate or stalemate.
+    // Update the half-move clock even on checkmate or stalemate.
     if (pieceType(move.piece) === Pawn || pieceType(move.attPiece) !== None || move.isEnp) {
         halfMoveClock = 0;
     } else {
@@ -1847,7 +1847,7 @@ async function movePiece(move) {
     // (for the SAN suffix) and reused here rather than recomputed.
     if (legalMoves.length === 0) {
         if (givesCheck) {
-            showGameOver("Checkmate — " + (whiteToMove ? "Black" : "White") + " wins!");
+            showGameOver("Checkmate — " + (whiteToMove ? "Black" : "White") + " wins!", whiteToMove ? "0-1" : "1-0");
         } else {
             showGameOver("Stalemate — Draw");
         }

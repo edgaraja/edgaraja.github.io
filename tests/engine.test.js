@@ -28,8 +28,8 @@ test("checkmate takes precedence on the hundredth half-move", () => {
         (async () => {
             document.getElementById = () => ({ getAttribute() {}, classList: { add() {} } });
             removeShowedMove2 = showPiece = renderMoveHistory = () => {};
-            let outcome;
-            showGameOver = message => { outcome = message; };
+            let outcome, result;
+            showGameOver = (message, score) => { outcome = message; result = score; };
             boardPosition.fill(0);
             pieceCount = 0;
             generatePieces("7k/8/5KQ1/8/8/8/8/8");
@@ -37,36 +37,32 @@ test("checkmate takes precedence on the hundredth half-move", () => {
             const mate = getMoves(46, boardPosition[46]).find(move => move.posTo === 54);
             await movePiece(mate);
             assert.match(outcome, /^Checkmate/);
-            assert.equal(currentFEN(), "7k/6Q1/5K2/8/8/8/8/8 b - - 100 1");
+            assert.equal(halfMoveClock, 100);
+            assert.equal(result, "1-0");
         })()
     `, createEngine(true));
 });
 
-test("Copy FEN saves the final position and offers manual copying on denial", async () => {
+test("Copy PGN saves the full game and offers manual copying on denial", async () => {
     const page = createEngine(true);
     const buttons = [];
     page.document.body = { appendChild() {} };
     page.document.createElement = tag => {
         const element = { appendChild() {}, addEventListener(event, fn) { this[event] = fn; } };
+        if (tag === "textarea") Object.assign(element, { setAttribute() {}, select() { fallback = this.value; } });
         if (tag === "button") buttons.push(element);
         return element;
     };
     let copied, fallback;
     page.navigator = { clipboard: { async writeText(value) { copied = value; } } };
-    page.window = { prompt(label, value) { fallback = value; } };
     vm.runInContext(`
-        boardPosition[12] = 0;
-        boardPosition[28] = White | Pawn;
-        lastMove = {piece: White | Pawn, pos: 12, posTo: 28};
-        whiteToMove = false;
-        boardPosition[7] |= MOVED_BIT;
-        undoStack.length = 9;
-        showGameOver("Draw");
+        moveHistorySAN.push("f3", "e5", "g4", "Qh4#");
+        showGameOver("Checkmate", "0-1");
     `, page);
-    const copy = buttons.find(button => button.textContent === "Copy FEN");
+    const copy = buttons.find(button => button.textContent === "Copy PGN");
     await copy.click();
-    assert.equal(copied, "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b Qkq e3 0 5");
-    assert.equal(copy.textContent, "FEN copied!");
+    assert.ok(copied.endsWith('[Result "0-1"]\n\n1. f3 e5 2. g4 Qh4# 0-1'));
+    assert.equal(copy.textContent, "PGN copied!");
     page.navigator.clipboard.writeText = async () => { throw Error("Denied"); };
     await copy.click();
     assert.equal(fallback, copied);
