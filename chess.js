@@ -1278,6 +1278,7 @@ function removeEventListener() {
     }
 }
 
+let stockfishGame = null;
 const gameStart = new Date();
 
 function currentPGN(result) {
@@ -1286,7 +1287,7 @@ function currentPGN(result) {
     const tags = {
         Event: "Casual Game", Site: "edgaraja.github.io", Date: date, Round: "-",
         White: playAsW ? "Player" : "Edgar Chess",
-        Black: playAsB ? "Player" : "Edgar Chess",
+        Black: stockfishGame ? "Stockfish 17.1 Lite (" + stockfishGame.elo + ")" : playAsB ? "Player" : "Edgar Chess",
         Result: result
     };
     const headers = Object.entries(tags).map(([key, value]) => '[' + key + ' "' + value + '"]');
@@ -1665,14 +1666,10 @@ function createEvalBarToggle() {
     return row;
 }
 
-// Clamped to a sane range and kept as the caller's single knob -- rather
-// than exposing AI_BASE_TIME_MS/AI_MAX_TIME_MS as two separate controls,
-// this preserves their original 1:2 ratio (the "extend up to double when
-// unstable" behavior, ai.js) at whatever base the user picks.
-function setThinkTimeSeconds(seconds) {
-    const clamped = Math.max(1, Math.min(30, Math.round(seconds)));
-    AI_BASE_TIME_MS = clamped * 1000;
-    AI_MAX_TIME_MS = clamped * 2000;
+function setThinkTimeMs(ms) {
+    const clamped = Number.isFinite(ms) ? Math.max(1, Math.min(30000, Math.round(ms))) : 1000;
+    AI_BASE_TIME_MS = clamped;
+    AI_MAX_TIME_MS = clamped * 2;
     return clamped;
 }
 
@@ -1681,7 +1678,7 @@ function createThinkTimeControl() {
     row.className = "sidebar-setting-row think-time-row";
 
     const label = document.createElement("label");
-    label.textContent = "Base think time (s)";
+    label.textContent = "Base time (ms)";
     row.title = "The engine can move early or take up to twice this time in unsettled positions.";
     label.htmlFor = "thinkTimeInput";
     row.appendChild(label);
@@ -1691,17 +1688,16 @@ function createThinkTimeControl() {
     input.id = "thinkTimeInput";
     input.title = row.title;
     input.min = "1";
-    input.max = "30";
+    input.max = "30000";
     input.step = "1";
     input.addEventListener("change", function () {
-        const seconds = parseInt(input.value, 10);
-        input.value = String(setThinkTimeSeconds(Number.isFinite(seconds) ? seconds : AI_BASE_TIME_MS / 1000));
+        input.value = String(setThinkTimeMs(input.valueAsNumber || AI_BASE_TIME_MS));
     });
     row.appendChild(input);
 
     // ai.js loads after the board is created.
     window.addEventListener("load", function () {
-        input.value = String(AI_BASE_TIME_MS / 1000);
+        input.value = String(AI_BASE_TIME_MS);
     });
 
     return row;
@@ -1818,6 +1814,7 @@ async function movePiece(move) {
     const attPosForCheck = getAttackedPosition(boardPosition, movedColorWasWhite ? White : Black);
     const opponentKingPos = whiteToMove ? WhiteKingPos : BlackKingPos;
     const givesCheck = isChecked(opponentKingPos, attPosForCheck);
+    if (stockfishGame) stockfishGame.record(move);
     moveHistorySAN.push(moveToSAN(move, preMoveLegalForSAN, givesCheck, givesCheck && legalMoves.length === 0));
     renderMoveHistory();
 

@@ -5,11 +5,15 @@ const path = require("node:path");
 const vm = require("node:vm");
 
 // Separate scripts match the page and worker loading order.
-function createEngine(page = false) {
+function createEngine(page = false, search = "") {
     const engine = vm.createContext({ assert, console, setTimeout });
     for (const file of ["chess.js", "bitboard.js", "ai.js", "getcapture.js"]) {
         // Supply a minimal page after skipping chess.js's visual setup.
-        if (page && file === "ai.js") engine.document = {};
+        if (page && file === "ai.js") {
+            engine.document = {};
+            engine.window = { location: { search } };
+            engine.URLSearchParams = URLSearchParams;
+        }
         vm.runInContext(fs.readFileSync(path.join(__dirname, "..", file), "utf8"), engine, { filename: file });
     }
     return engine;
@@ -76,9 +80,9 @@ test("the default clock starts at one second and allows a two-second extension l
     vm.runInContext(`
         assert.equal(AI_BASE_TIME_MS, 1000);
         assert.equal(AI_MAX_TIME_MS, 2000);
-        setThinkTimeSeconds(3);
-        assert.equal(AI_BASE_TIME_MS, 3000);
-        assert.equal(AI_MAX_TIME_MS, 6000);
+        setThinkTimeMs(375);
+        assert.equal(AI_BASE_TIME_MS, 375);
+        assert.equal(AI_MAX_TIME_MS, 750);
     `, createEngine());
 });
 
@@ -646,3 +650,94 @@ check("undo as Black preserves the AI opener and takes back a complete exchange"
         undoStack = [];
     }
 `);
+
+test("Stockfish Lite plays legal replies with the selected Elo and millisecond budget", async () => {
+    const page = createEngine(true, "?ms=75&opponent=stockfish&elo=1725");
+    const commands = [];
+    page.clearTimeout = clearTimeout;
+    page.Worker = class {
+        constructor(file) {
+            const child = require("node:child_process").spawn(process.execPath, [path.join(__dirname, "..", file)]);
+            this.child = child;
+            require("node:readline").createInterface({ input: child.stdout })
+                .on("line", data => this.onmessage({ data }));
+            child.on("error", error => this.onerror(error));
+        }
+        postMessage(command) {
+            commands.push(command);
+            this.child.stdin.write(command + "\n");
+        }
+        terminate() { this.child.kill(); }
+    };
+    vm.runInContext(fs.readFileSync(path.join(__dirname, "..", "stockfish-game.js"), "utf8"), page);
+    await vm.runInContext(`
+        (async () => {
+            document.getElementById = () => ({ getAttribute() {}, classList: { add() {} } });
+            removeShowedMove2 = showPiece = renderMoveHistory = () => {};
+            removeEventListener = () => {};
+            stockfishGame = new StockfishGame(1725);
+            const scores = [];
+            stockfishGame.comparison = {
+                start(ms) { assert.equal(ms, 75); },
+                stockfish(score) { scores.push(score); },
+                close() {}
+            };
+            assert.equal(uciMove({pos: 48, posTo: 56, isPromoted: true, promotedTo: White | Knight}), "a7a8n");
+            try {
+                for (let i = 0; i < 2; i++) {
+                    const moves = getAllMoves(true, boardPosition, lastMove, WhiteKingPos, BlackKingPos);
+                    await movePiece(i ? moves[0] : moves.find(m => uciMove(m) === "e2e4"));
+                    await movePiece(await stockfishGame.search(AI_BASE_TIME_MS));
+                }
+                assert.equal(stockfishGame.moves.length, 4);
+                assert.ok(scores.length > 0 && scores.every(Number.isFinite));
+                assert.match(currentPGN("*"), /Stockfish 17.1 Lite .*1725/);
+            } finally {
+                stockfishGame.close();
+            }
+        })()
+    `, page);
+    assert.deepEqual(commands.slice(0, 7), [
+        "uci", "setoption name UCI_LimitStrength value true", "setoption name UCI_Elo value 1725",
+        "ucinewgame", "isready", "position startpos moves e2e4", "go movetime 75"
+    ]);
+    assert.equal(commands[7].split(" ").length, 6);
+});
+
+test("comparison uses White's perspective, exact main lines and matching positions", () => {
+    const page = createEngine(true);
+    vm.runInContext(fs.readFileSync(path.join(__dirname, "..", "stockfish-game.js"), "utf8"), page);
+    vm.runInContext(`
+        assert.equal(stockfishScore("info depth 7 multipv 1 score cp -45", false), 0.45);
+        assert.equal(stockfishScore("info score cp -45", true), -0.45);
+        assert.equal(stockfishScore("info multipv 2 score cp 70", false), null);
+        assert.equal(stockfishScore("info score cp 20 lowerbound", false), null);
+        let receiver, panel;
+        globalThis.Worker = class {
+            constructor() { receiver = this; }
+            postMessage() {}
+            terminate() {}
+        };
+        document.createElement = () => ({
+            style: {}, children: [],
+            appendChild(child) { this.children.push(child); },
+            append(...children) { this.children.push(...children); }
+        });
+        document.querySelector = () => ({});
+        evalBarWrapper = document.createElement();
+        const bars = createScoreComparison({ after(element) { panel = element; } });
+        moveHistorySAN.push("e4");
+        bars.start(100);
+        bars.stockfish(stockfishScore("info score mate 3", false));
+        assert.equal(panel.children[3].children[0].textContent, "-M3");
+        moveHistorySAN.push("e5", "Nf3");
+        bars.start(100);
+        receiver.onmessage({ data: { comparisonId: 2, score: 0.5 } });
+        receiver.onmessage({ data: { comparisonId: 1, score: -2 } });
+        assert.equal(panel.children[1].children[0].textContent, "+0.50");
+        assert.match(panel.children[0].textContent, /2. Nf3/);
+        setEvalBarVisible(false);
+        assert.equal(panel.style.display, "none");
+        bars.close();
+    `, page);
+});

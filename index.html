@@ -26,10 +26,12 @@
                 display: flex;
                 flex-direction: column;
                 gap: 16px;
-                width: 260px;
+                width: min(320px, 90vw);
+                color: #eeeed2;
             }
-            .menu a {
-                display: block;
+            .menu button {
+                cursor: pointer;
+                border: 0;
                 text-align: center;
                 text-decoration: none;
                 color: #fff;
@@ -40,17 +42,32 @@
                 font-weight: bold;
                 transition: background 0.15s ease;
             }
-            .menu a:hover {
+            .menu button:hover {
                 background: #5a7a3a;
             }
+            .menu label { display: flex; align-items: center; justify-content: space-between; }
+            .menu input { width: 84px; padding: 8px; font-size: 16px; border: none; border-radius: 5px; }
+            .menu small { line-height: 1.4; margin-top: -8px; }
+            .opponent { padding-top: 18px; border-top: 1px solid #ffffff40; }
+            .menu a { color: inherit; font-size: 12px; text-align: center; }
         </style>
     </head>
     <body>
         <h1>Chess</h1>
-        <div class="menu">
-            <a href="./PlayAsWhite.html">Play As White</a>
-            <a href="./PlayAsBlack.html">Play As Black</a>
-            <a href="./AiVsAi.html">AI vs AI</a>
-        </div>
+        <form class="menu" action="./AiVsAi.html">
+            <label>Base time per move (ms)
+                <input type="number" name="ms" min="1" max="30000" value="1000" required>
+            </label>
+            <small>Edgar can use up to twice the base time in complex positions. Stockfish uses the base time.</small>
+            <button formaction="./PlayAsWhite.html">Play As White</button>
+            <button formaction="./PlayAsBlack.html">Play As Black</button>
+            <button>AI vs AI</button>
+            <label class="opponent">Stockfish target Elo
+                <input type="number" name="elo" min="1320" max="3190" value="1800" required>
+            </label>
+            <small>1320&ndash;3190 &middot; Edgar plays White</small>
+            <button name="opponent" value="stockfish">AI vs Stockfish</button>
+            <a href="./stockfish/NOTICE.html">Stockfish 17.1 Lite &middot; Source and license</a>
+        </form>
     </body>
 </html>

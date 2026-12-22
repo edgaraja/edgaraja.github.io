@@ -1833,6 +1833,10 @@ compileOpeningBook();
 // Standalone callers such as the Elo runner can set both deadlines explicitly.
 let AI_BASE_TIME_MS = 1000;
 let AI_MAX_TIME_MS = 2 * AI_BASE_TIME_MS;
+if (typeof window !== "undefined" && window.location) {
+    const ms = new URLSearchParams(window.location.search).get("ms");
+    if (ms) setThinkTimeMs(Number(ms));
+}
 const AI_EXTEND_MIN_DEPTH = 4; // don't react to instability before this -- shallow iterations are cheap and naturally noisy
 
 let lastSearchDepth = 0;
@@ -2170,10 +2174,25 @@ function* searchIterations(options) {
 }
 
 async function AivsAi() {
-    while (1) {
-        if (gameOver) break;
-        await playAiTurn();
-        if (gameOver) break;
-        await sleep(10);
+    try {
+        while (!gameOver) {
+            if (stockfishGame && !whiteToMove) {
+                aiThinking = true;
+                engineLiveInfoPanel.textContent = "Stockfish " + stockfishGame.elo + " Elo is thinking";
+                const move = await stockfishGame.search(AI_BASE_TIME_MS);
+                aiThinking = false;
+                engineLiveInfoPanel.textContent = "Engine idle";
+                await movePiece(move);
+            } else {
+                await playAiTurn();
+            }
+            if (!gameOver) await sleep(10);
+        }
+    } catch (err) {
+        aiThinking = false;
+        console.error(err);
+        showGameOver("The match stopped. Reload to try again.", false);
+    } finally {
+        if (stockfishGame) stockfishGame.close();
     }
 }

@@ -44,7 +44,7 @@ onmessage = function ({ data }) {
         advance();
     } else {
         for (const info of searchIterations(data)) {
-            postMessage({ type: "progress", ...info, reply: predictedReply(info) });
+            postMessage({ type: "progress", ...info, comparisonId: data.comparisonId, reply: predictedReply(info) });
         }
     }
 };

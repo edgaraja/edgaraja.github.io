@@ -141,8 +141,41 @@ body {
     flex-shrink: 0;
 }
 
+.score-comparison {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    padding: 10px;
+    border-radius: 6px;
+    background: #2f2e2b;
+    color: #ddd;
+    font: 14px sans-serif;
+    font-variant-numeric: tabular-nums;
+}
+
+.score-track {
+    position: relative;
+    height: 10px;
+    background: #111;
+    border-radius: 4px;
+    overflow: hidden;
+}
+
+.score-track > div {
+    height: 100%;
+    background: #eeeed2;
+    transition: width 180ms ease;
+}
+
+.score-track::after {
+    content: "";
+    position: absolute;
+    inset: 0 auto 0 50%;
+    border-left: 2px solid #88aa60;
+}
+
 .think-time-row input[type="number"] {
-    width: 48px;
+    width: 76px;
     padding: 4px 6px;
     border-radius: 4px;
     border: none;
@@ -493,5 +526,9 @@ body {
         width: auto;
         min-width: 0;
         height: 310px;
+    }
+
+    .move-history-column:has(.score-comparison) {
+        height: 460px;
     }
 }
