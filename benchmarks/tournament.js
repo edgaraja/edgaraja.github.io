@@ -19,6 +19,10 @@ class Player {
             if (line.startsWith("id name ")) this.id = line.slice(8);
             if (line.startsWith("option name UCI_Elo ")) this.range = line.match(/min (\d+) max (\d+)/);
             if (line.startsWith("option name UCI_LimitStrength ")) this.limited = true;
+            if (line.startsWith("info depth ") && line.includes(" score ")) {
+                const match = line.match(/ score (cp|mate) (-?\d+)(?!\d| upperbound| lowerbound)/);
+                if (match) this.score = { unit: match[1], value: Number(match[2]) };
+            }
             if (this.pending && line.startsWith(this.pending.prefix)) this.pending.resolve(line);
         });
     }
@@ -59,10 +63,10 @@ class Player {
     stop() { this.process.kill(); }
 }
 
-function players(against, workers = 0) {
+function players(against, workers = 0, candidate = path.join(__dirname, "..")) {
     const adapter = ["--no-turbofan", path.join(__dirname, "engine-uci.js")];
     return [
-        new Player("Candidate", workers ? [...adapter, path.join(__dirname, ".."), String(workers)] : adapter),
+        new Player("Candidate", [...adapter, candidate, String(workers)]),
         against ? new Player("Baseline", [...adapter, against, String(workers)]) :
             new Player("Stockfish", [path.join(__dirname, "node_modules/stockfish/bin/stockfish-19-single.js")])
     ];
@@ -107,4 +111,4 @@ async function play(pair, opening, color, elo, engines, ms, round) {
         elapsed: elapsed.map(Math.round), turns, pgn: board.pgn({ maxWidth: 90 }) };
 }
 
-module.exports = { players, play, termination };
+module.exports = { Player, players, play, termination };

@@ -3,8 +3,8 @@ importScripts("chess.js", "bitboard.js", "ai.js", "getcapture.js");
 
 let iteration = null;
 
-function advance(deadline) {
-    const result = iteration.next(deadline);
+function advance(message) {
+    const result = iteration.next(message);
     if (result.done) {
         iteration = null;
         postMessage({ type: "done", nodes: lastSearchNodes });
@@ -25,7 +25,7 @@ function predictedReply(info) {
 }
 
 onmessage = function ({ data }) {
-    if (data.type === "continue") return advance(data.deadline);
+    if (data.type === "continue") return advance(data);
     if (data.type === "stop") {
         iteration = null;
         return;

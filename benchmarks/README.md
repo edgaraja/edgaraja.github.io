@@ -1,5 +1,7 @@
 # Chess engine benchmarks
 
+See the [improvement plan and measured results](IMPROVEMENTS.md).
+
 ## Automated Elo matches
 
 Use Node.js 22 or newer. From the repository root, install the pinned
@@ -29,6 +31,10 @@ or longer. Games run sequentially.
 
 `--pairs` applies to each opponent. The 20 lines in `openings.json`
 cycle when more pairs are requested. Stockfish accepts levels 1320–3190.
+`--validation` selects 40 separate openings in `validation.json`.
+`--offset N` skips the first N openings, wrapping within the selected list.
+`--candidate <directory>` loads a trusted snapshot in place of the working
+tree. Keep both engine directories unchanged for the duration of a match.
 `--refine N` starts a separate N-pair run at the fitted rating, clamped
 to that range. If the first stage is a sweep, the follow-up uses the
 highest or lowest tested level. The follow-up begins with the next opening.
@@ -42,6 +48,39 @@ especially for old versions with less frequent deadline checks. Check the
 reported mean times before drawing conclusions. The adapter runs trusted
 JavaScript from the supplied directory, which must contain compatible
 `chess.js`, `bitboard.js`, `ai.js` and `getcapture.js` files.
+
+### Checking games and tactics
+
+After a completed run, replace `RUN` with its timestamped directory name.
+The verifier replays every PGN with chess.js and checks the openings,
+colors, results, termination conditions, and rating summary.
+
+```sh
+node benchmarks/verify.js benchmarks/results/RUN
+node benchmarks/analyze.js benchmarks/results/analysis.jsonl 4000 benchmarks/results/RUN/games.pgn
+node benchmarks/tactics.js . 350
+node --no-turbofan benchmarks/verify-kpk.js
+```
+
+The optional offline analyzer evaluates each position with full-strength
+Stockfish at the specified node budget. Scores are from White's perspective,
+in centipawns or moves to mate. Multiple input files are supported. Use
+distinct parent directory and filename combinations to identify each PGN.
+Repeating a command resumes from the existing JSONL file.
+
+The 44 tactical positions come from mistakes in earlier benchmark games.
+Stockfish 19 compared two lines at 120,000 nodes. The chosen move led the
+runner-up by at least 85 centipawns and stayed first for the final two
+completed comparisons. A solve means an exact move match. This selection
+favors positions earlier versions found difficult. Use it as a diagnostic,
+with separate matches to measure playing strength. The command accepts an
+engine directory and the base time in milliseconds for three workers.
+
+The separate king-and-pawn verifier uses chess.js to check every legal
+king pair for a white pawn on files a through d, both turns, plus file
+reflections. It compares the lookup table with the legal successor
+positions, including captures, promotions and stalemates. Allow a few
+minutes for this exhaustive check.
 
 ### Reading the results
 

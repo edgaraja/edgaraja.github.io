@@ -462,7 +462,7 @@ function isMoveValid(move, WKPos, BKPos, Bpos) {
     if (!currentKingInCheck && ((move.piece) & 7) !== King && !move.isEnp && currentPinnedMap) {
         const allowed = currentPinnedMap.get(move.pos);
         if (!allowed) return true;
-        return allowed.has(move.posTo);
+        return testBit64(allowed, move.posTo);
     }
 
     // Slow path (king moves, en passant, pinned-piece moves, every move
@@ -477,6 +477,11 @@ function isMoveValid(move, WKPos, BKPos, Bpos) {
     } else {
         color = White;
         kingPos = ((move.piece) & 7) == King ? move.posTo : BKPos;
+    }
+    // A king leaving a safe square cannot uncover a ray through that
+    // square. A captured piece cannot defend its own square either.
+    if (!currentKingInCheck && pieceType(move.piece) === King && !move.isCastle) {
+        return !isSquareAttacked(Bpos, kingPos, color);
     }
     return !bbWouldBeAttackedAfterMove(Bpos, move, kingPos, color);
 }
@@ -1376,19 +1381,33 @@ async function requestAiMove(prediction = null) {
     const history = [];
     let deadline = started + baseMs;
     let best = quick(moves[0]);
+    let leaderIndex = -1;
+    const sign = whiteToMove ? 1 : -1;
     try {
         while (true) {
-            const ticks = await Promise.all(subsets.map((rootMoveSubset, i) => workerStep(i,
-                history.length ? { type: "continue", deadline } : {
+            const floor = history.length >= 3 && Math.abs(best.lastSearchScore) < MATE_THRESHOLD
+                ? sign * best.lastSearchScore - 0.35 : null;
+            let ticks = await Promise.all(subsets.map((rootMoveSubset, i) => workerStep(i,
+                history.length ? { type: "continue", deadline, floor: i === leaderIndex ? null : floor } : {
                     boardPosition, whiteToMove, lastMove, WhiteKingPos, BlackKingPos, pieceCount,
                     positionHistory, rootMoveSubset, deadline, hardDeadline: started + maxMs,
                 })));
+            const complete = t => t.type === "depth" && t.depth === history.length + 1;
+            // Bounds are useful only while an exact move meets the floor.
+            // If the previous leader collapsed, reopen the trailing workers
+            // at this same depth before comparing any of their moves.
+            if (ticks.every(complete) && ticks.some(t => t.upper !== undefined) &&
+                !ticks.some(t => t.move && sign * t.score >= floor)) {
+                ticks = await Promise.all(ticks.map((t, i) => t.upper === undefined ? t :
+                    workerStep(i, { type: "continue", deadline, retry: true })));
+            }
             const elapsed = Date.now() - started;
             const nodes = ticks.reduce((sum, t) => sum + t.nodes, 0);
-            if (ticks.some(t => t.type !== "depth" || t.depth !== history.length + 1)) {
+            if (!ticks.every(complete) || !ticks.some(t => t.move)) {
                 return { ...best, lastSearchTimeMs: elapsed, lastSearchNodes: nodes, reason: "deadline" };
             }
-            const leader = ticks.reduce((a,b) => (whiteToMove ? b.score > a.score : b.score < a.score) ? b : a);
+            const leader = ticks.filter(t => t.move).reduce((a,b) => sign * b.score > sign * a.score ? b : a);
+            leaderIndex = ticks.indexOf(leader);
             best = { move: leader.move, lastSearchDepth: leader.depth, lastSearchScore: leader.score,
                 lastSearchNodes: nodes, lastSearchTimeMs: elapsed };
             renderEngineLiveInfo(leader, nodes);

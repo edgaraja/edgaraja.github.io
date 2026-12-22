@@ -67,6 +67,60 @@ check("the adaptive clock requires stable scores and honors the maximum budget",
     assert.equal(decide().stop, "mate");
 `);
 
+test("workers retry an unconfirmed bound and discard it on timeout", () => {
+    return vm.runInContext(`
+        (async () => {
+            getBookMove = () => null;
+            for (const white of [true, false]) for (const outcome of ["hold", "fall", "interrupt"]) {
+                whiteToMove = white;
+                const sign = white ? 1 : -1;
+                let retries = 0;
+                aiWorkerPool = [0, 1].map(i => ({
+                    depth: 0,
+                    postMessage(message) {
+                        if (message.type === "stop") return;
+                        if (!message.type) this.move = message.rootMoveSubset[0];
+                        if (!message.retry) this.depth++;
+                        const depth = this.depth;
+                        const send = data => this.onmessage({ data: { type: "depth", depth, nodes: 10, ...data } });
+                        if (depth > 4) return send({ type: "done" });
+                        if (depth < 4) return send({ move: this.move, score: sign * (i ? 0 : 1) });
+                        if (!i) {
+                            assert.equal(message.floor, null);
+                            return send({ move: this.move, score: sign * (outcome === "hold" ? 1 : -2) });
+                        }
+                        if (!message.retry) {
+                            assert.equal(message.floor, 0.65);
+                            return send({ upper: message.floor });
+                        }
+                        retries++;
+                        return send(outcome === "interrupt" ? { type: "done" } : { move: this.move, score: 0 });
+                    }
+                }));
+                const result = await requestAiMove();
+                assert.equal(result.move, aiWorkerPool[outcome === "fall" ? 1 : 0].move);
+                assert.equal(result.lastSearchDepth, outcome === "interrupt" ? 3 : 4);
+                assert.equal(retries, outcome === "hold" ? 0 : 1);
+            }
+        })()
+    `, createEngine());
+});
+
+check("a worker reopens its current depth after a failed floor probe", `
+    loadPosition(defaultFEN);
+    const rootMoveSubset = getAllMoves(true, boardPosition, lastMove, WhiteKingPos, BlackKingPos).slice(0,2);
+    const search = searchIterations({ rootMoveSubset, coordinated: true, maxDepth: 4,
+        deadline: Infinity, hardDeadline: Infinity });
+    for (let i = 1; i <= 3; i++) assert.equal(search.next().value.depth, i);
+    const bound = search.next({ deadline: Infinity, floor: 50 }).value;
+    assert.equal(bound.upper, 50);
+    assert.equal(bound.move, undefined);
+    const exact = search.next({ deadline: Infinity, retry: true }).value;
+    assert.equal(exact.depth, 4);
+    assert.ok(exact.move && exact.score < bound.upper);
+    assert.ok(search.next().done);
+`);
+
 test("the pool uses only common depths and counts work from interrupted iterations", () => {
     return vm.runInContext(`
         (async () => {
@@ -115,6 +169,38 @@ vm.runInContext(`
         generatePieces(fen);
     }
 `, engine);
+
+check("sliding tables match independent rays for every blocker combination", `
+    for (const [attacks, dirs] of [
+        [rookAttacks, [[1,0],[-1,0],[0,1],[0,-1]]],
+        [bishopAttacks, [[1,1],[-1,-1],[1,-1],[-1,1]]],
+    ]) {
+        for (let sq = 0; sq < 64; sq++) {
+            const rays = dirs.map(([df, dr]) => {
+                const path = [];
+                let f = (sq & 7) + df, r = (sq >> 3) + dr;
+                for (; f >= 0 && f < 8 && r >= 0 && r < 8; f += df, r += dr) path.push(f + 8*r);
+                return path;
+            });
+            const relevant = rays.flatMap(ray => ray.slice(0,-1));
+            for (let bits = 0; bits < 1 << relevant.length; bits++) {
+                const occ = squareBit(sq);
+                for (let i = 0; i < relevant.length; i++) {
+                    if (bits & (1 << i)) {
+                        const to = relevant[i];
+                        occ[to < 32 ? "lo" : "hi"] |= 1 << to;
+                    }
+                }
+                const expected = bb64(0, 0);
+                for (const ray of rays) for (const to of ray) {
+                    expected[to < 32 ? "lo" : "hi"] |= 1 << to;
+                    if (testBit64(occ, to)) break;
+                }
+                assert.ok(equals64(attacks(sq, occ), expected));
+            }
+        }
+    }
+`);
 
 check("legal move counts", `
     for (const [fen, depth, expected] of [
@@ -234,6 +320,59 @@ check("only the leading passed pawn gets a bonus and the pawn cache tracks both 
     assert.equal(testBit64(b.white.attacks, 39), false);
 `);
 
+check("pawn endings recognize opposition, rook-pawn draws and reversed colors", `
+    const score = white => SearchAllCapture(white, boardPosition, lastMove, WhiteKingPos,
+        BlackKingPos, -999999, 999999, 0, 0);
+    loadPosition("8/4k3/8/4K3/4P3/8/8/8");
+    assert.equal(score(true), 0);
+    const loss = score(false);
+    assert.ok(loss < -7);
+    loadPosition("8/8/8/4p3/4k3/8/4K3/8");
+    assert.equal(score(false), 0);
+    assert.equal(score(true), loss);
+    loadPosition("k7/P7/1K6/8/8/8/8/8");
+    assert.equal(score(true), 0);
+    assert.equal(score(false), 0);
+    loadPosition("k7/P7/1K6/8/8/8/8/7R");
+    assert.equal(kpkScore(boardPosition, true, WhiteKingPos, BlackKingPos), null);
+`);
+
+check("the square rule requires a clear path and no defending piece", `
+    function bonus(fen) {
+        loadPosition(fen);
+        return passedPawnScore(boardPosition, syncBitboards(boardPosition), White,
+            40, WhiteKingPos, BlackKingPos, 0);
+    }
+    const runaway = bonus("7k/8/P7/8/8/8/8/7K");
+    assert.ok(runaway > 250);
+    assert.ok(bonus("8/k7/P7/8/8/8/8/7K") < 20);
+    assert.ok(bonus("3k4/8/P7/8/8/8/8/7K") < 100);
+    assert.ok(bonus("K6k/8/P7/8/8/8/8/8") < 150);
+    assert.ok(bonus("7k/7r/P7/8/8/8/8/7K") < 100);
+    loadPosition("7k/8/8/8/8/p7/8/7K");
+    assert.equal(passedPawnScore(boardPosition, syncBitboards(boardPosition), Black,
+        16, BlackKingPos, WhiteKingPos, 0), runaway);
+`);
+
+check("the initiative bonus is independent of color and fades in pawn endings", `
+    for (const [fen, expected] of [
+        [defaultFEN, 0.18],
+        ["k7/8/8/8/3R4/8/8/7K", 0.03],
+        ["k7/8/8/8/3P4/8/8/7K", 0],
+    ]) {
+        loadPosition(fen);
+        const board = boardPosition.slice();
+        board.__liveEval = computeLiveEval(board);
+        for (const white of [true, false]) {
+            const hash = computeHash(board, white, lastMove);
+            const score = Evaluate(white, board);
+            assert.ok(Math.abs(searchEvaluation(white, board, hash) - score - expected) < 1e-9);
+            assert.equal(searchEvaluation(white, board, hash), searchEvaluation(white, board));
+            assert.equal(cachedEvaluation(white, board, hash), score);
+        }
+    }
+`);
+
 check("the positional evaluation respects color symmetry and live board updates", `
     loadPosition("r1bq1rk1/ppp2ppp/2np1n2/2b1p3/2B1P3/2NP1N2/PPP2PPP/R1BQ1RK1");
     const board = boardPosition.slice();
@@ -270,6 +409,7 @@ check("tactical pawn moves match legal captures and promotions for both sides", 
         const choices = tactical.filter(m => m.isPromoted && !m.attPiece);
         if (lm === lastMove) {
             assert.equal(choices.length, 4);
+            assert.equal(new Set(choices.map(rootMoveKey)).size, 4);
             assert.equal(moveEquals(choices[0], choices[1]), false);
             assert.equal(pieceType(sortMoves(choices, boardPosition, white ? Black : White, null)[0].promotedTo), Queen);
         }

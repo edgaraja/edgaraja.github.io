@@ -50,20 +50,18 @@ let queenMap = [-20, -10, -10, -5, -5, -10, -10, -20, -10, 0, 0, 0, 0, 0, 0, -10
 let kingMapMiddle = [-30, -40, -40, -50, -50, -40, -40, -30, -30, -40, -40, -50, -50, -40, -40, -30, -30, -40, -40, -50, -50, -40, -40, -30, -30, -40, -40, -50, -50, -40, -40, -30, -20, -30, -30, -40, -40, -30, -30, -20, -10, -20, -20, -20, -20, -20, -20, -10, 20, 20, 0, 0, 0, 0, 20, 20, 20, 30, 10, 0, 0, 10, 30, 20];
 let kingMapEnd = [-50, -40, -30, -20, -20, -30, -40, -50, -30, -20, -10, 0, 0, -10, -20, -30, -30, -10, 20, 30, 30, 20, -10, -30, -30, -10, 30, 40, 40, 30, -10, -30, -30, -10, 30, 40, 40, 30, -10, -30, -30, -10, 20, 30, 30, 20, -10, -30, -30, -30, 0, 0, 0, 0, -30, -30, -50, -30, -30, -30, -30, -30, -30, -50];
 
-// Endgame variants for the two pieces whose positional value shifts most
-// clearly and uncontroversially between phases (same "row 0 = rank 8" table
-// convention as above). Pawn: advancement toward promotion becomes worth far
-// more, roughly regardless of file, rather than the middlegame table's
-// central-file emphasis. Rook: the 7th-rank bonus (cutting off the enemy
-// king, attacking pawns from behind) sharpens, while the middlegame table's
-// "-10 on the b/g files" nudge (discouraging premature rook moves before
-// castling) and slight kingside-file bias no longer apply once development
-// isn't a concern. Knight/bishop/queen deliberately keep a single table for
-// both phases -- their middlegame/endgame value shift is real but far more
-// subtle, and inventing specific numbers for it without being able to
-// actually test them empirically (self-play, tournament tuning) risks doing
-// more harm than good.
-let pawnMapEnd = [0, 0, 0, 0, 0, 0, 0, 0, 90, 90, 90, 90, 90, 90, 90, 90, 60, 60, 60, 60, 60, 60, 60, 60, 35, 35, 35, 35, 35, 35, 35, 35, 20, 20, 20, 20, 20, 20, 20, 20, 10, 10, 10, 10, 10, 10, 10, 10, 5, 5, 5, 5, 5, 5, 5, 5, 0, 0, 0, 0, 0, 0, 0, 0];
+// Advancement alone is a small advantage. Most of the incentive to
+// push comes from the dynamic passed-pawn score below.
+let pawnMapEnd = [
+     0, 0, 0, 0, 0, 0, 0, 0,
+    32,32,32,32,32,32,32,32,
+    22,22,22,22,22,22,22,22,
+    12,12,12,12,12,12,12,12,
+     6, 6, 6, 6, 6, 6, 6, 6,
+     2, 2, 2, 2, 2, 2, 2, 2,
+     0, 0, 0, 0, 0, 0, 0, 0,
+     0, 0, 0, 0, 0, 0, 0, 0
+];
 let rookMapEnd = [0, 0, 0, 0, 0, 0, 0, 0, 20, 20, 20, 20, 20, 20, 20, 20, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
 
 // The tables above are authored in the conventional "as-diagrammed" square
@@ -147,7 +145,7 @@ function kingDistance(a, b) {
 // shared by positions where only non-pawns have moved. Check both bitboards
 // on every hit, since this is a small direct-mapped cache.
 const pawnCache = new Array(2048);
-const passedBonus = [0, 5, 8, 15, 30, 55, 100, 0];
+const passedBonus = [0, 4, 8, 15, 32, 62, 114, 0];
 
 function collectPawns(mask, color) {
     const files = new Uint8Array(8);
@@ -238,13 +236,38 @@ function positionalScore(board, bb, color, own, enemy, king, otherKing, phase) {
     // Multiple pieces converging on the king are more dangerous together.
     if (attackers >= 2) score += Math.min(180, pressure * pressure * 0.55) * (isZero64(pieces[Queen]) ? 0.35 : 1);
     for (const sq of own.passed) {
-        const advance = white ? sq >> 3 : 7 - (sq >> 3);
-        const next = sq + (white ? 8 : -8);
-        const bonus = passedBonus[advance] * (1 - 0.5 * phase);
-        score += board[next] ? bonus * 0.5 : bonus;
-        score += (kingDistance(otherKing, next) - kingDistance(king, next)) * advance * (1 - phase);
+        score += passedPawnScore(board, bb, color, sq, king, otherKing, phase);
     }
     return score;
+}
+
+function passedPawnScore(board, bb, color, sq, king, otherKing, phase) {
+    const white = color === White;
+    const enemy = white ? Black : White;
+    const rank = white ? sq >> 3 : 7 - (sq >> 3);
+    const next = sq + (white ? 8 : -8);
+    const bonus = passedBonus[rank] * (1 - phase * 0.55);
+    if (board[next]) return bonus * (next === otherKing ? 0.12 : 0.35);
+    if (rank < 3) return bonus;
+
+    // A mobile passer needs an escort, especially near promotion.
+    const distance = kingDistance(otherKing, next) - kingDistance(king, next);
+    const escort = Math.max(-3, Math.min(3, distance)) * rank * 2 * (1 - phase);
+    const enemyPieces = bb.piece[enemy];
+    const bareOfPieces = isZero64(enemyPieces[Knight]) && isZero64(enemyPieces[Bishop]) &&
+        isZero64(enemyPieces[Rook]) && isZero64(enemyPieces[Queen]);
+    if (bareOfPieces) {
+        const path = RAY_ATTACKS[white ? 8 : -8][sq];
+        const promotion = (sq & 7) + (white ? 56 : 0);
+        // Even granting the defender the next move, can the king catch
+        // this pawn? A blocked path invalidates the square rule.
+        if (kingDistance(otherKing, promotion) > 8 - rank &&
+            !((path.lo & bb.all.lo) | (path.hi & bb.all.hi))) {
+            return bonus + 160 + rank * 15;
+        }
+    }
+    const unsafe = isSquareAttacked(board, next, enemy);
+    return bonus * (unsafe ? 0.55 : 1.25) + escort;
 }
 
 // Basic mating technique a generic material+PST eval doesn't otherwise
@@ -269,6 +292,14 @@ const evalSlots = 8192;
 const evalKeys = new Uint32Array(evalSlots);
 const evalBoards = new Uint8Array(evalSlots * 64);
 const evalScores = new Float64Array(evalSlots);
+
+// The side to move has a tempo in active positions. Fade this in
+// sparse endings, where having to move can be a disadvantage.
+function searchEvaluation(white, board, hash) {
+    const position = hash === undefined ? Evaluate(white, board) : cachedEvaluation(white, board, hash);
+    const phase = board.__liveEval?.phaseAccum ?? computeLiveEval(board).phaseAccum;
+    return position + Math.min(0.18, phase * 0.015);
+}
 
 function cachedEvaluation(white, board, hash) {
     const slot = hash & (evalSlots - 1);
@@ -732,6 +763,105 @@ function scoreFromTT(score, ply) {
     return score;
 }
 
+// King and pawn versus king. Normalize the pawn to move up the board.
+// Each table covers both turns and all king pairs for a single pawn square.
+// Zero means no forced win. A positive entry is one plus the number of
+// plies to conversion, so winning play makes progress even at depth one.
+const kpkTables = new Array(64);
+const kpkSteps = Array.from({ length: 64 }, (_, sq) => {
+    const steps = [];
+    forEachBit(KING_ATTACKS[sq], to => steps.push(to));
+    return steps;
+});
+
+function kpkPromotion(to, attacker, defender) {
+    if (kingDistance(defender, to) <= 1 && kingDistance(attacker, to) > 1) return false;
+    // If queening stalemates, promoting to a rook can still win.
+    for (const attacks of [queenAttacks, rookAttacks]) {
+        const rays = attacks(to, squareBit(attacker));
+        if (testBit64(rays, defender)) return true;
+        for (const step of kpkSteps[defender]) {
+            if (step !== to && kingDistance(step, attacker) > 1 && !testBit64(rays, step)) return true;
+        }
+    }
+    return false;
+}
+
+function kpkTable(pawn) {
+    if (kpkTables[pawn]) return kpkTables[pawn];
+    const next = pawn + 8;
+    const advance = next < 56 ? kpkTable(next) : null;
+    const double = pawn < 16 ? kpkTable(pawn + 16) : null;
+    const result = new Uint8Array(8192);
+    const attacks = PAWN_ATTACKS[White][pawn];
+    const legal = [], pushes = new Uint8Array(4096);
+    for (let a = 0; a < 64; a++) {
+        for (let d = 0; d < 64; d++) {
+            if (a === pawn || d === pawn || kingDistance(a, d) <= 1) continue;
+            const pair = a * 64 + d;
+            legal.push(pair);
+            if (next === a || next === d || testBit64(attacks, d)) continue;
+            if (advance) pushes[pair] = advance[4096 + pair];
+            else if (kpkPromotion(next, a, d)) pushes[pair] = 1;
+            if (double && pawn + 16 !== a && pawn + 16 !== d) {
+                const two = double[4096 + pair];
+                if (two && (!pushes[pair] || two < pushes[pair])) pushes[pair] = two;
+            }
+        }
+    }
+
+    // Resolve wins outward from promotions. The attacker needs one
+    // winning move, the defender must have no drawing reply. Unresolved
+    // cycles remain draws. Revisit wins to minimize conversion distance.
+    let changed;
+    do {
+        changed = false;
+        for (let i = 0; i < legal.length; i++) {
+            const pair = legal[i], a = pair >> 6, d = pair & 63;
+            const checked = testBit64(attacks, d);
+            if (!checked) {
+                let best = pushes[pair] || 255;
+                for (const to of kpkSteps[a]) {
+                    // Illegal king pairs and overlaps always contain zero.
+                    const value = result[4096 + to * 64 + d];
+                    if (value && value < best) best = value;
+                }
+                if (best < 255 && result[pair] !== best + 1) {
+                    result[pair] = best + 1;
+                    changed = true;
+                }
+            }
+            let worst = 0;
+            for (const to of kpkSteps[d]) {
+                if (kingDistance(a, to) <= 1 || testBit64(attacks, to)) continue;
+                // An undefended pawn can be captured, yielding a draw.
+                const value = result[a * 64 + to];
+                if (!value) { worst = -1; break; }
+                if (value > worst) worst = value;
+            }
+            if ((worst > 0 || (worst === 0 && checked)) && result[4096 + pair] !== worst + 1) {
+                result[4096 + pair] = worst + 1;
+                changed = true;
+            }
+        }
+    } while (changed);
+    return kpkTables[pawn] = result;
+}
+
+function kpkScore(board, white, wk, bk) {
+    if (board.__liveEval?.phaseAccum > 0) return null;
+    const bb = syncBitboards(board);
+    if (countBits32(bb.all.lo) + countBits32(bb.all.hi) !== 3) return null;
+    const up = !isZero64(bb.piece[White][Pawn]);
+    const mask = bb.piece[up ? White : Black][Pawn];
+    if (isZero64(mask)) return null;
+    const pawn = bitScanForward(mask) ^ (up ? 0 : 56);
+    const a = up ? wk : bk ^ 56, d = up ? bk : wk ^ 56;
+    const distance = kpkTable(pawn)[(white === up ? 0 : 4096) + a * 64 + d];
+    if (!distance) return 0;
+    return (white === up ? 1 : -1) * (8.25 - distance / 100);
+}
+
 function Search(depth, WTM, boardPos, lm, WKPos, BKPos, alpha, beta, extensionsUsed, hash, ply) {
     asdsa++;
     if (searchAborted) return alpha;
@@ -742,6 +872,8 @@ function Search(depth, WTM, boardPos, lm, WKPos, BKPos, alpha, beta, extensionsU
     // Repetition is path-dependent. Check it before the horizon and TT.
     if ((positionHistory.get(hash) || 0) + (searchPathCounts.get(hash) || 0) >= 2) return 0;
     if (checkInsufficientMaterial(boardPos)) return 0;
+    const ending = kpkScore(boardPos, WTM, WKPos, BKPos);
+    if (ending !== null) return ending;
     if (depth === 0) {
         return SearchAllCapture(WTM, boardPos, lm, WKPos, BKPos, alpha, beta, ply, 0, hash);
     }
@@ -759,6 +891,11 @@ function Search(depth, WTM, boardPos, lm, WKPos, BKPos, alpha, beta, extensionsU
 }
 
 function SearchNode(depth, WTM, boardPos, lm, WKPos, BKPos, alpha, beta, hash, extensionsUsed, ply) {
+    // No continuation can deliver mate sooner than the next move.
+    alpha = Math.max(alpha, -MATE_SCORE + ply);
+    beta = Math.min(beta, MATE_SCORE - ply - 1);
+    if (alpha >= beta) return alpha;
+    const probe = beta - alpha < 0.01;
     const originalAlpha = alpha;
     const ttIndex = hash & TT_MASK;
     const tte = transpositionTable[ttIndex];
@@ -831,9 +968,11 @@ function SearchNode(depth, WTM, boardPos, lm, WKPos, BKPos, alpha, beta, hash, e
     // is) are unaffected by the guard; sparse endgames already reach deep
     // depths easily without it, so there's little speed to trade away.
     const PRUNING_MAX_DEPTH = 3;
-    const canPruneByEval = !inCheck && depth <= PRUNING_MAX_DEPTH && remainingPieces > 6 &&
+    const canPruneByEval = probe && !inCheck && depth <= PRUNING_MAX_DEPTH && remainingPieces > 6 &&
         Math.abs(beta) < MATE_THRESHOLD && Math.abs(alpha) < MATE_THRESHOLD;
-    const staticEval = canPruneByEval ? quickEvaluate(WTM, boardPos) : null;
+    // Use the same positional terms at shallow cutoffs and at the horizon.
+    // Material alone misses passed pawns, trapped pieces and king attacks.
+    const staticEval = canPruneByEval ? searchEvaluation(WTM, boardPos, hash) : null;
 
     // Reverse futility pruning (a.k.a. static null-move pruning): if the
     // position already looks this good from a plain static eval, well
@@ -843,7 +982,7 @@ function SearchNode(depth, WTM, boardPos, lm, WKPos, BKPos, alpha, beta, hash, e
     // no recursion. The margin widens per remaining ply since more depth
     // means more chances for the position to actually turn out worse than
     // it looks right now.
-    const RFP_MARGIN_PER_DEPTH = 0.9;
+    const RFP_MARGIN_PER_DEPTH = 0.78;
     if (canPruneByEval && staticEval - RFP_MARGIN_PER_DEPTH * depth >= beta) {
         return beta;
     }
@@ -865,9 +1004,9 @@ function SearchNode(depth, WTM, boardPos, lm, WKPos, BKPos, alpha, beta, hash, e
     // and right after another null move (((lm.piece) & 7) === None marks
     // that; two passes in a row just reproduce the original position).
     if (depth >= 3 && !inCheck && remainingPieces > 6 && pieceType(lm.piece) !== None &&
-        beta - alpha < 0.01 && (staticEval ?? quickEvaluate(WTM, boardPos)) >= beta &&
+        probe && Math.abs(beta) < MATE_THRESHOLD && (staticEval ?? searchEvaluation(WTM, boardPos, hash)) >= beta &&
         boardPos.__liveEval.phaseAccum >= 4) {
-        const R = 2;
+        const R = 2 + Math.floor(depth / 5);
         const nullMove = { piece: ((WTM ? White : Black) | (None) | ((false) ? 32 : 0)), pos: -1, posTo: -1 };
         const nullScore = -Search(depth - 1 - R, !WTM, boardPos, nullMove, WKPos, BKPos, -beta, -beta + PROBE_WIDTH, extensionsUsed, nullMoveHash(hash, boardPos, WTM, lm), ply + 1);
         if (searchAborted) return alpha;
@@ -876,17 +1015,17 @@ function SearchNode(depth, WTM, boardPos, lm, WKPos, BKPos, alpha, beta, hash, e
         }
     }
 
-    let moveList = sortMoves(getAllMoves(WTM, boardPos, lm, WKPos, BKPos), boardPos, color, ply);
-
-    // Move the hash move to the front so it is searched first
-    if (hashMove !== null) {
-        const hmIdx = moveList.findIndex((m) => moveEquals(m, hashMove));
-        if (hmIdx > 0) moveList.unshift(moveList.splice(hmIdx, 1)[0]);
-    }
+    const moveList = getAllMoves(WTM, boardPos, lm, WKPos, BKPos);
+    const moveCount = moveList.length;
+    // Match the table entry against legal moves before using it. Score
+    // the rest only when this first move fails to cause a cutoff.
+    const index = hashMove ? moveList.findIndex(move => moveEquals(move, hashMove)) : -1;
+    const first = index >= 0 ? moveList.splice(index, 1)[0] : null;
+    const sortAt = first ? 1 : 0;
 
     const previousRights = rightsHash(boardPos, WTM, lm);
     const nextWTM = !WTM;
-    if (moveList.length === 0) {
+    if (moveCount === 0) {
         return inCheck ? -(MATE_SCORE - ply) : 0;
     }
 
@@ -904,8 +1043,8 @@ function SearchNode(depth, WTM, boardPos, lm, WKPos, BKPos, alpha, beta, hash, e
     // remaining depth so deeper (more consequential) nodes stay more
     // lenient than shallow ones -- see the LMP skip below, which shares
     // canPruneByEval's safety gate with the futility pruning here.
-    const LMP_BASE = 3;
-    const LMP_SCALE = 2;
+    const LMP_BASE = 4;
+    const LMP_SCALE = 1;
 
     // Quiet moves actually searched at this node so far (i.e. that reached
     // make/unmake below, not ones skipped by futility/LMP) -- used only by
@@ -917,14 +1056,17 @@ function SearchNode(depth, WTM, boardPos, lm, WKPos, BKPos, alpha, beta, hash, e
     // every non-leaf node in the tree.
     const quietsSearched = getQuietsScratch(ply);
 
-    for (let i = 0; i < moveList.length; i++) {
-        const move = moveList[i];
+    for (let i = 0; i < moveCount; i++) {
+        if (i === sortAt) sortMoves(moveList, boardPos, color, ply);
+        const move = i < sortAt ? first : moveList[i - sortAt];
         const attType = ((move.attPiece) & 7);
         const isQuiet = attType === None && !move.isPromoted;
 
         // A cheap evaluation or exchange estimate cannot rule out a
         // forcing check. Verify that on the resulting board before pruning.
-        const prune = canPruneByEval && i > 0 && !move.isPromoted && !move.isCastle &&
+        const advancedPawn = pieceType(move.piece) === Pawn &&
+            (WTM ? move.posTo >= 40 : move.posTo < 24);
+        const prune = canPruneByEval && i > 0 && !move.isPromoted && !move.isCastle && !advancedPawn &&
             (isQuiet ? (staticEval + FUTILITY_MARGIN_BASE + FUTILITY_MARGIN_PER_DEPTH * depth <= alpha ||
                 i >= LMP_BASE + LMP_SCALE * depth * depth) : move.moveScoreGuess < 0);
 
@@ -954,12 +1096,12 @@ function SearchNode(depth, WTM, boardPos, lm, WKPos, BKPos, alpha, beta, hash, e
         const LMR_MIN_DEPTH = 3;
         const LMR_MIN_MOVE_INDEX = 3;
         const canReduce = i >= LMR_MIN_MOVE_INDEX && depth >= LMR_MIN_DEPTH &&
-            !inCheck && isQuiet && !move.isCastle;
+            !inCheck && isQuiet && !move.isCastle && !advancedPawn;
         let reduction = 0;
         if (canReduce) {
             reduction = i >= 6 && depth >= 5 ? 2 : 1;
             // Search poorly ranked quiet moves more selectively in probe windows.
-            if (i >= 10 && depth >= 4 && beta - alpha < 0.01 && move.moveScoreGuess < 0) reduction++;
+            if (probe && depth >= 4 && (i >= 12 || (i >= 6 && move.moveScoreGuess < 0))) reduction++;
             if (move.moveScoreGuess >= 12) reduction--;
             reduction = Math.min(depth - 2, reduction);
         }
@@ -1111,7 +1253,11 @@ function SearchAllCapture(WTM, boardPos, lm, WKPos, BKPos, alpha, beta, ply, qCh
     const opponentColor = WTM ? Black : White;
     const ownKingPos = WTM ? WKPos : BKPos;
     const inCheck = isSquareAttacked(boardPos, ownKingPos, opponentColor);
-    if (hash === undefined && checkInsufficientMaterial(boardPos)) return 0;
+    if (hash === undefined) {
+        if (checkInsufficientMaterial(boardPos)) return 0;
+        const ending = kpkScore(boardPos, WTM, WKPos, BKPos);
+        if (ending !== null) return ending;
+    }
     if (!inCheck) {
         const bb = syncBitboards(boardPos);
         const own = WTM ? bb.white : bb.black;
@@ -1170,13 +1316,13 @@ function SearchAllCapture(WTM, boardPos, lm, WKPos, BKPos, alpha, beta, ply, qCh
 
     // The main search already computed a key at the horizon. Deeper
     // capture-only nodes avoid the cost of maintaining another hash.
-    const standPat = hash === undefined ? Evaluate(WTM, boardPos) : cachedEvaluation(WTM, boardPos, hash);
+    const standPat = searchEvaluation(WTM, boardPos, hash);
     if (standPat >= beta) {
         return beta;
     }
     alpha = Math.max(alpha, standPat);
 
-    const moveList = sortMoves(getAllCaptureMoves(WTM, boardPos, lm, WKPos, BKPos, ply), boardPos, opponentColor, null);
+    const moveList = sortMoves(getAllCaptureMoves(WTM, boardPos, lm, WKPos, BKPos, ply, false), boardPos, opponentColor, null);
 
     for (let i = 0; i < moveList.length; i++) {
         const move = moveList[i];
@@ -1731,6 +1877,10 @@ function playAi2(options) {
 
 // Workers pause at completed depths. Resuming retains the aspiration window,
 // move ordering, history and transposition table of this exact search.
+function rootMoveKey(move) {
+    return (move.pos << 9) | (move.posTo << 3) | (move.promotedTo & 7);
+}
+
 function* searchIterations(options) {
     const searchStartTime = Date.now();
     options = options || {};
@@ -1786,15 +1936,27 @@ function* searchIterations(options) {
 
     let bestMove = null;
     let firstLegalMove = null;
-    // Score of the last usable depth, used to center the next depth's
-    // aspiration window (scores rarely swing much between one iterative-
-    // deepening pass and the next).
+    const rootInCheck = isSquareAttacked(boardPosition, whiteToMove ? WhiteKingPos : BlackKingPos,
+        whiteToMove ? Black : White);
+    const occupancy = syncBitboards(boardPosition).all;
+    const reduceRoot = !rootInCheck && countBits32(occupancy.lo) + countBits32(occupancy.hi) > 6;
+    // Cache the root children across iterations and retries. Search restores
+    // every child board, including its incremental evaluation and bitboards.
+    const children = new Map();
     let aspirationCenter = null;
     let previousBestMove = null;
     let previousScore = null;
 
     // Coordinated workers report only complete passes. Standalone searches
     // can still use completed root moves from an interrupted final pass.
+    // The coordinator supplies a conservative floor to trailing workers.
+    // Interpret scores from the viewpoint of the side moving at the root.
+    let floor = null;
+    function resume(message) {
+        if (!options.coordinated || message === undefined) return;
+        searchDeadline = Math.min(hardDeadline, message.deadline ?? message);
+        floor = message.floor ?? null;
+    }
     const maxDepth = options.maxDepth ?? 40;
     for (let depth = 1; depth <= maxDepth; depth++) {
         let rootMoves;
@@ -1818,6 +1980,14 @@ function* searchIterations(options) {
         }
         if (firstLegalMove === null && rootMoves.length > 0) firstLegalMove = rootMoves[0];
 
+        // Expensive refutations at the previous depth often signal the
+        // strongest challengers. Preserve normal ordering among ties.
+        if (depth >= 4) {
+            rootMoves.sort((a, b) => (children.get(rootMoveKey(b))?.nodes ?? 0) -
+                (children.get(rootMoveKey(a))?.nodes ?? 0));
+        }
+        for (const child of children.values()) child.nodes = 0;
+
         // Bring the previous iteration's best move to the front of root list
         if (bestMove !== null) {
             const hmIdx = rootMoves.findIndex((m) => moveEquals(m, bestMove));
@@ -1835,6 +2005,10 @@ function* searchIterations(options) {
         let windowSize = 0.75;
         let searchAlpha = aspirationCenter === null || depth <= 2 ? -999999 : aspirationCenter - windowSize;
         let searchBeta = aspirationCenter === null || depth <= 2 ? 999999 : aspirationCenter + windowSize;
+        if (floor !== null) {
+            searchAlpha = floor;
+            searchBeta = Math.max(searchBeta, floor + windowSize);
+        }
         const MAX_ASPIRATION_ATTEMPTS = 5;
 
         let depthBestMove = null;
@@ -1853,30 +2027,44 @@ function* searchIterations(options) {
 
             for (let i = 0; i < rootMoves.length; i++) {
                 const move = rootMoves[i];
-                const newBoardPos = moveToBoard(move, boardPosition);
-                // Root of the make/unmake subtree for this move: attach a
-                // freshly-rebuilt live bitboard state that every makeMove/
-                // unmakeMove below this point will maintain incrementally in
-                // O(1), instead of resyncing from scratch on every node.
-                newBoardPos.__liveBB = syncBitboards(newBoardPos);
-                newBoardPos.__liveEval = computeLiveEval(newBoardPos);
-                let childWKPos = WhiteKingPos;
-                let childBKPos = BlackKingPos;
-                if (((move.piece) & 7) === King) {
-                    if (((move.piece) & 24) === Black) childBKPos = move.posTo;
-                    else childWKPos = move.posTo;
+                const key = rootMoveKey(move);
+                let child = children.get(key);
+                if (!child) {
+                    const board = moveToBoard(move, boardPosition);
+                    board.__liveBB = syncBitboards(board);
+                    board.__liveEval = computeLiveEval(board);
+                    const king = pieceType(move.piece) === King;
+                    const wk = king && whiteToMove ? move.posTo : WhiteKingPos;
+                    const bk = king && !whiteToMove ? move.posTo : BlackKingPos;
+                    const hash = updateHashForMove(rootHash, move, rootRights, board);
+                    const quiet = !move.attPiece && !move.isCastle && !move.isPromoted &&
+                        !(pieceType(move.piece) === Pawn && (whiteToMove ? move.posTo >= 40 : move.posTo < 24));
+                    const reducible = reduceRoot && quiet &&
+                        !isSquareAttacked(board, whiteToMove ? bk : wk, whiteToMove ? White : Black);
+                    child = { board, wk, bk, hash, reducible, nodes: 0 };
+                    children.set(key, child);
                 }
-                const childHash = updateHashForMove(rootHash, move, rootRights, newBoardPos);
-
+                const { board, wk, bk, hash } = child;
+                const startNodes = asdsa;
                 let val;
                 if (i === 0) {
-                    val = -Search(depth - 1, nextWTM, newBoardPos, move, childWKPos, childBKPos, -beta, -alpha, 0, childHash, 1);
+                    val = -Search(depth - 1, nextWTM, board, move, wk, bk, -beta, -alpha, 0, hash, 1);
                 } else {
-                    val = -Search(depth - 1, nextWTM, newBoardPos, move, childWKPos, childBKPos, -alpha - PROBE_WIDTH, -alpha, 0, childHash, 1);
+                    // Reduce only late quiet probes once we have a score.
+                    // Every challenger must beat alpha again at full depth.
+                    const reduce = depth >= 4 && i >= 3 && attemptBestMove && child.reducible;
+                    const reduction = reduce ? (depth >= 7 && i >= 8 ? 2 : 1) : 0;
+                    val = -Search(depth - 1 - reduction, nextWTM, board, move, wk, bk,
+                        -alpha - PROBE_WIDTH, -alpha, 0, hash, 1);
+                    if (!searchAborted && reduction && val > alpha) {
+                        val = -Search(depth - 1, nextWTM, board, move, wk, bk,
+                            -alpha - PROBE_WIDTH, -alpha, 0, hash, 1);
+                    }
                     if (!searchAborted && val > alpha && val < beta) {
-                        val = -Search(depth - 1, nextWTM, newBoardPos, move, childWKPos, childBKPos, -beta, -alpha, 0, childHash, 1);
+                        val = -Search(depth - 1, nextWTM, board, move, wk, bk, -beta, -alpha, 0, hash, 1);
                     }
                 }
+                child.nodes += asdsa - startNodes;
 
                 if (searchAborted) {
                     attemptAborted = true;
@@ -1909,6 +2097,16 @@ function* searchIterations(options) {
 
             const failedLow = searchAlpha > -999999 && alpha <= searchAlpha;
             const failedHigh = searchBeta < 999999 && alpha >= searchBeta;
+            if (failedLow && floor !== null && searchAlpha === floor) {
+                // No move in this subset exceeded the floor. Wait until
+                // an exact result from another worker confirms the cutoff.
+                const reply = yield { depth, upper: floor, nodes: asdsa };
+                resume(reply);
+                if (!reply?.retry) break;
+                searchAlpha = -999999;
+                searchBeta = 999999;
+                continue;
+            }
             if (failedLow || failedHigh) {
                 windowSize *= 4;
                 searchAlpha = Math.max(-999999, aspirationCenter - windowSize);
@@ -1941,13 +2139,11 @@ function* searchIterations(options) {
             previousScore = depthScore;
 
             if (!depthAborted) {
-                const nextDeadline = yield {
+                const message = yield {
                     depth, score: lastSearchScore, move: bestMove, nodes: asdsa,
                     timeMs: Date.now() - searchStartTime,
                 };
-                if (options.coordinated && nextDeadline !== undefined) {
-                    searchDeadline = Math.min(hardDeadline, nextDeadline);
-                }
+                resume(message);
             }
         }
         if (depthAborted) break;

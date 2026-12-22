@@ -192,180 +192,59 @@ for (const dir of DIRECTION_STEPS) {
     RAY_ATTACKS[dir.step] = table;
 }
 
-// Classical (non-magic) sliding attack: walk the full ray, find the nearest
-// blocker via bitscan, then mask off everything beyond it — the remaining
-// ray runs from sq up to and including the blocker (capturable regardless of
-// its color; callers intersect with the enemy's piece bitboards to filter).
-// Used only to build the PEXT-style lookup tables below (see rookAttacks/
-// bishopAttacks further down for the actual runtime-hot versions) — kept
-// under the "Slow" name since it's no longer the query-time implementation.
-//
-// Writes its result into the module-scratch _slideLo/_slideHi pair instead
-// of returning a fresh {lo,hi} object, since it's called thousands of times
-// while building the tables and there's no reason to allocate at table-build
-// time either. Callers must read _slideLo/_slideHi immediately, before any
-// other call that might write them.
-let _slideLo, _slideHi;
-function raySlideRaw(step, sq, occLo, occHi, positive) {
-    const ray = RAY_ATTACKS[step][sq];
-    const rLo = ray.lo, rHi = ray.hi;
-    const bLo = rLo & occLo, bHi = rHi & occHi;
-    if (bLo === 0 && bHi === 0) {
-        _slideLo = rLo;
-        _slideHi = rHi;
-        return;
-    }
-    const blockerSq = positive
-        ? (bLo !== 0 ? bitScanForward32(bLo) : 32 + bitScanForward32(bHi))
-        : (bHi !== 0 ? 32 + bitScanReverse32(bHi) : bitScanReverse32(bLo));
-    const sub = RAY_ATTACKS[step][blockerSq];
-    _slideLo = rLo & ~sub.lo;
-    _slideHi = rHi & ~sub.hi;
-}
-
-function rookAttacksSlow(sq, occ) {
-    const occLo = occ.lo, occHi = occ.hi;
-    let lo = 0, hi = 0;
-    raySlideRaw(8, sq, occLo, occHi, true); lo |= _slideLo; hi |= _slideHi;
-    raySlideRaw(-8, sq, occLo, occHi, false); lo |= _slideLo; hi |= _slideHi;
-    raySlideRaw(1, sq, occLo, occHi, true); lo |= _slideLo; hi |= _slideHi;
-    raySlideRaw(-1, sq, occLo, occHi, false); lo |= _slideLo; hi |= _slideHi;
-    return bb64(lo, hi);
-}
-function bishopAttacksSlow(sq, occ) {
-    const occLo = occ.lo, occHi = occ.hi;
-    let lo = 0, hi = 0;
-    raySlideRaw(7, sq, occLo, occHi, true); lo |= _slideLo; hi |= _slideHi;
-    raySlideRaw(-7, sq, occLo, occHi, false); lo |= _slideLo; hi |= _slideHi;
-    raySlideRaw(9, sq, occLo, occHi, true); lo |= _slideLo; hi |= _slideHi;
-    raySlideRaw(-9, sq, occLo, occHi, false); lo |= _slideLo; hi |= _slideHi;
-    return bb64(lo, hi);
-}
-
-// --- PEXT-style occupancy-extraction tables for sliding attacks -----------
-// Classic magic bitboards hash the relevant occupancy through a 64-bit
-// multiply+shift, but that needs an exact 64x64-bit product — any 32x32
-// unsigned multiply in JS can already exceed Number's 53-bit safe-integer
-// range, and hand-rolling a correct 64-bit multiply from 32-bit limbs is
-// its own significant source of subtle bugs. This uses the software
-// equivalent of the BMI2 PEXT instruction instead: precompute, per square, the exact
-// set of "relevant" occupancy squares (its own rook/bishop rays, minus the
-// single edge-most square in each direction — whether that specific square
-// is occupied never changes the attack pattern, since the ray always stops
-// there or earlier regardless), enumerate every subset of that mask via the
-// standard carry-rippler trick, and store the true attack pattern for each
-// subset (computed via rookAttacksSlow/bishopAttacksSlow above, still
-// correct, just not fast). At query time: extract the relevant bits from
-// the actual occupancy into a compact index (a tiny bit-extraction loop,
-// no multiply, no magic numbers to source or verify) and do one array
-// lookup — returning the SAME stored {lo,hi} object every time, so unlike
-// every other function in this file, this path allocates nothing at all.
-// Safe only because nothing anywhere ever mutates a bitboard's .lo/.hi in
-// place — every bitboard in this codebase is treated as an immutable value.
-
-const ROOK_DIRS = [8, -8, 1, -1];
-const BISHOP_DIRS = [7, -7, 9, -9];
-
-// The ray from sq in `step`'s direction with its single farthest (edge)
-// square removed. For a positive step the ray's square numbers increase
-// moving away from sq, so the edge square is the highest bit (reverse
-// scan); for a negative step they decrease, so it's the lowest bit
-// (forward scan). An empty ray (sq already on that edge) has nothing to
-// remove.
-function rayWithoutEdge(step, sq) {
-    const ray = RAY_ATTACKS[step][sq];
-    const rLo = ray.lo, rHi = ray.hi;
-    if (rLo === 0 && rHi === 0) return ray;
-    const positive = step > 0;
-    const edgeSq = positive
-        ? (rHi !== 0 ? 32 + bitScanReverse32(rHi) : bitScanReverse32(rLo))
-        : (rLo !== 0 ? bitScanForward32(rLo) : 32 + bitScanForward32(rHi));
-    if (edgeSq < 32) return bb64(rLo & ~(1 << edgeSq), rHi);
-    return bb64(rLo, rHi & ~(1 << (edgeSq - 32)));
-}
-
-function buildRelevantMask(sq, dirs) {
-    let lo = 0, hi = 0;
-    for (const step of dirs) {
-        const r = rayWithoutEdge(step, sq);
-        lo |= r.lo;
-        hi |= r.hi;
-    }
-    return bb64(lo, hi);
-}
-
-function maskBitPositions(mask) {
-    const positions = [];
-    for (let sq = 0; sq < 64; sq++) if (testBit64(mask, sq)) positions.push(sq);
-    return positions;
-}
-
-const ROOK_MASK = new Array(64);
-const BISHOP_MASK = new Array(64);
-const ROOK_MASK_BITS = new Array(64);
-const BISHOP_MASK_BITS = new Array(64);
-for (let sq = 0; sq < 64; sq++) {
-    ROOK_MASK[sq] = buildRelevantMask(sq, ROOK_DIRS);
-    BISHOP_MASK[sq] = buildRelevantMask(sq, BISHOP_DIRS);
-    ROOK_MASK_BITS[sq] = maskBitPositions(ROOK_MASK[sq]);
-    BISHOP_MASK_BITS[sq] = maskBitPositions(BISHOP_MASK[sq]);
-}
-
-// Load-time only: BigInt makes the carry-rippler subset enumeration trivial
-// to get right, and none of this runs again once the tables are built.
-function bb64ToBigInt(bb) {
-    return (BigInt(bb.hi >>> 0) << 32n) | BigInt(bb.lo >>> 0);
-}
-function bigIntToBB64(x) {
-    return bb64(Number(x & 0xffffffffn), Number((x >> 32n) & 0xffffffffn));
-}
-
-// Enumerates every subset of `mask` (2^popcount(mask) of them, including the
-// empty and full sets) via the standard carry-rippler identity
-// `next = (subset - mask) & mask`, and for each, computes its compact index
-// (bit i of the index = whether maskBits[i] is set in that subset) plus its
-// true attack pattern via `slowAttackFn`, storing attackTable[index].
-function buildAttackTable(sq, mask, maskBits, slowAttackFn) {
-    const k = maskBits.length;
-    const table = new Array(1 << k);
-    const maskBig = bb64ToBigInt(mask);
-    let subsetBig = 0n;
-    do {
-        const subsetBB = bigIntToBB64(subsetBig);
-        let index = 0;
-        for (let i = 0; i < k; i++) {
-            if (testBit64(subsetBB, maskBits[i])) index |= 1 << i;
+// Each rank, file or diagonal has at most six inner squares. Occupancy
+// at the edge never changes its attack set. Splitting at the origin lets
+// us reuse 64 entries per line and eliminates per-bit extraction in search.
+function buildLines(step) {
+    const lines = new Array(64 * 64);
+    for (let sq = 0; sq < 64; sq++) {
+        for (let key = 0; key < 64; key++) {
+            let lo = 0, hi = 0;
+            for (const dir of [step, -step]) {
+                for (let to = sq + dir; to >= 0 && to < 64; to += dir) {
+                    if (!testBit64(RAY_ATTACKS[dir][sq], to)) break;
+                    if (to < 32) lo |= 1 << to;
+                    else hi |= 1 << (to - 32);
+                    const bit = step === 8 ? to >> 3 : to & 7;
+                    if ((key << 1) & (1 << bit)) break;
+                }
+            }
+            lines[(sq << 6) + key] = bb64(lo, hi);
         }
-        table[index] = slowAttackFn(sq, subsetBB);
-        subsetBig = (subsetBig - maskBig) & maskBig;
-    } while (subsetBig !== 0n);
-    return table;
-}
-
-const ROOK_ATTACK_TABLE = new Array(64);
-const BISHOP_ATTACK_TABLE = new Array(64);
-for (let sq = 0; sq < 64; sq++) {
-    ROOK_ATTACK_TABLE[sq] = buildAttackTable(sq, ROOK_MASK[sq], ROOK_MASK_BITS[sq], rookAttacksSlow);
-    BISHOP_ATTACK_TABLE[sq] = buildAttackTable(sq, BISHOP_MASK[sq], BISHOP_MASK_BITS[sq], bishopAttacksSlow);
-}
-
-// Manual PEXT: extract exactly the relevant-mask bits from occ into a
-// compact index, in the same bit order used to build the table above.
-function extractIndex(bits, occLo, occHi) {
-    let index = 0;
-    for (let i = 0; i < bits.length; i++) {
-        const b = bits[i];
-        const set = b < 32 ? (occLo & (1 << b)) !== 0 : (occHi & (1 << (b - 32))) !== 0;
-        if (set) index |= 1 << i;
     }
-    return index;
+    return lines;
 }
+
+const RANK_LINES = buildLines(1), FILE_LINES = buildLines(8);
+const UP_LINES = buildLines(9), DOWN_LINES = buildLines(7);
+const UP_MASK = UP_LINES.filter((_, i) => !(i & 63));
+const DOWN_MASK = DOWN_LINES.filter((_, i) => !(i & 63));
+const STRAIGHT_MASK = Array.from({ length: 64 }, (_, sq) =>
+    or64(RANK_LINES[sq << 6], FILE_LINES[sq << 6]));
+const DIAGONAL_MASK = UP_MASK.map((mask, sq) => or64(mask, DOWN_MASK[sq]));
 
 function rookAttacks(sq, occ) {
-    return ROOK_ATTACK_TABLE[sq][extractIndex(ROOK_MASK_BITS[sq], occ.lo, occ.hi)];
+    const rank = ((sq < 32 ? occ.lo : occ.hi) >>> ((sq & 24) + 1)) & 63;
+    const file = sq & 7;
+    // Pack one bit per byte into a nibble, dropping ranks one and eight.
+    const low = Math.imul((occ.lo >>> file) & 0x01010101, 0x01020408);
+    const high = Math.imul((occ.hi >>> file) & 0x01010101, 0x01020408);
+    const vertical = ((low >>> 25) & 7) | ((high >>> 21) & 56);
+    const base = sq << 6;
+    return or64(RANK_LINES[base + rank], FILE_LINES[base + vertical]);
 }
+
+function diagonalKey(mask, occ) {
+    // Only one square per file belongs to this diagonal.
+    let bits = (mask.lo & occ.lo) | (mask.hi & occ.hi);
+    bits |= bits >>> 16;
+    return ((bits | (bits >>> 8)) >>> 1) & 63;
+}
+
 function bishopAttacks(sq, occ) {
-    return BISHOP_ATTACK_TABLE[sq][extractIndex(BISHOP_MASK_BITS[sq], occ.lo, occ.hi)];
+    const base = sq << 6;
+    return or64(UP_LINES[base + diagonalKey(UP_MASK[sq], occ)],
+        DOWN_LINES[base + diagonalKey(DOWN_MASK[sq], occ)]);
 }
 function queenAttacks(sq, occ) {
     const r = rookAttacks(sq, occ), b = bishopAttacks(sq, occ);
@@ -699,77 +578,40 @@ function bbGetAttackedPosition(boardPos, color) {
     return result;
 }
 
-// For the side-to-move's king at kingPos: per direction, finds the nearest
-// blocker; if friendly, finds the next blocker beyond it; if THAT is an
-// enemy slider of the matching type, the friendly piece is pinned, and the
-// allowed-squares set is every square from king+step through and including
-// the pinner (matching computePinnedPieces's original rayLine semantics
-// exactly, since isMoveValid's fast path depends on that exact shape).
-function bbComputePinnedPieces(boardPos, kingPos, kingColor) {
-    const bb = syncBitboards(boardPos);
-    const enemyColor = kingColor === White ? Black : White;
-    const friendlyAll = kingColor === White ? bb.white : bb.black;
-    const friendlyLo = friendlyAll.lo, friendlyHi = friendlyAll.hi;
-    const allLo = bb.all.lo, allHi = bb.all.hi;
-
-    const rook = bb.piece[enemyColor][Rook], queen = bb.piece[enemyColor][Queen], bishop = bb.piece[enemyColor][Bishop];
-    const rookQueenLo = rook.lo | queen.lo, rookQueenHi = rook.hi | queen.hi;
-    const bishopQueenLo = bishop.lo | queen.lo, bishopQueenHi = bishop.hi | queen.hi;
-
-    const DIRS = [
-        { step: 8, positive: true, sliderLo: rookQueenLo, sliderHi: rookQueenHi },
-        { step: -8, positive: false, sliderLo: rookQueenLo, sliderHi: rookQueenHi },
-        { step: 1, positive: true, sliderLo: rookQueenLo, sliderHi: rookQueenHi },
-        { step: -1, positive: false, sliderLo: rookQueenLo, sliderHi: rookQueenHi },
-        { step: 7, positive: true, sliderLo: bishopQueenLo, sliderHi: bishopQueenHi },
-        { step: -7, positive: false, sliderLo: bishopQueenLo, sliderHi: bishopQueenHi },
-        { step: 9, positive: true, sliderLo: bishopQueenLo, sliderHi: bishopQueenHi },
-        { step: -9, positive: false, sliderLo: bishopQueenLo, sliderHi: bishopQueenHi },
-    ];
-
-    const pinned = new Map();
-
-    for (const dir of DIRS) {
-        const fullRay = RAY_ATTACKS[dir.step][kingPos];
-        const fLo = fullRay.lo, fHi = fullRay.hi;
-        if (fLo === 0 && fHi === 0) continue;
-
-        const b1Lo = fLo & allLo, b1Hi = fHi & allHi;
-        if (b1Lo === 0 && b1Hi === 0) continue;
-        const firstSq = dir.positive
-            ? (b1Lo !== 0 ? bitScanForward32(b1Lo) : 32 + bitScanForward32(b1Hi))
-            : (b1Hi !== 0 ? 32 + bitScanReverse32(b1Hi) : bitScanReverse32(b1Lo));
-        const firstIsFriendly = firstSq < 32 ? (friendlyLo & (1 << firstSq)) !== 0 : (friendlyHi & (1 << (firstSq - 32))) !== 0;
-        if (!firstIsFriendly) continue;
-
-        // RAY_ATTACKS[dir.step][firstSq] is exactly the suffix of fullRay
-        // strictly beyond firstSq (same direction, continuing from there).
-        const raySuffix = RAY_ATTACKS[dir.step][firstSq];
-        const rsLo = raySuffix.lo, rsHi = raySuffix.hi;
-        const b2Lo = rsLo & allLo, b2Hi = rsHi & allHi;
-        if (b2Lo === 0 && b2Hi === 0) continue;
-        const secondSq = dir.positive
-            ? (b2Lo !== 0 ? bitScanForward32(b2Lo) : 32 + bitScanForward32(b2Hi))
-            : (b2Hi !== 0 ? 32 + bitScanReverse32(b2Hi) : bitScanReverse32(b2Lo));
-        const secondIsSlider = secondSq < 32 ? (dir.sliderLo & (1 << secondSq)) !== 0 : (dir.sliderHi & (1 << (secondSq - 32))) !== 0;
-        if (!secondIsSlider) continue;
-
-        const secondRay = RAY_ATTACKS[dir.step][secondSq];
-        const allowed = new Set();
-        let allowedLo = fLo & ~secondRay.lo;
-        while (allowedLo !== 0) {
-            allowed.add(bitScanForward32(allowedLo));
-            allowedLo &= allowedLo - 1;
-        }
-        let allowedHi = fHi & ~secondRay.hi;
-        while (allowedHi !== 0) {
-            allowed.add(32 + bitScanForward32(allowedHi));
-            allowedHi &= allowedHi - 1;
-        }
-        pinned.set(firstSq, allowed);
+// BETWEEN excludes both endpoints. Only sliders aligned with the king
+// can pin a piece. A pin requires exactly one intervening friendly unit.
+const BETWEEN = Array.from({ length: 64 }, (_, from) => {
+    const row = new Array(64);
+    for (const step of [1, -1, 8, -8, 7, -7, 9, -9]) {
+        const ray = RAY_ATTACKS[step][from];
+        forEachBit(ray, to => { row[to] = and64(ray, RAY_ATTACKS[-step][to]); });
     }
+    return row;
+});
+const EMPTY_PINS = new Map();
 
-    return pinned;
+function bbComputePinnedPieces(board, king, color) {
+    const bb = syncBitboards(board);
+    const own = color === White ? bb.white : bb.black;
+    const enemy = bb.piece[color === White ? Black : White];
+    const rook = enemy[Rook], bishop = enemy[Bishop], queen = enemy[Queen];
+    const straight = STRAIGHT_MASK[king], diagonal = DIAGONAL_MASK[king];
+    let lo = (straight.lo & (rook.lo | queen.lo)) | (diagonal.lo & (bishop.lo | queen.lo));
+    let hi = (straight.hi & (rook.hi | queen.hi)) | (diagonal.hi & (bishop.hi | queen.hi));
+    let pins;
+    while (lo || hi) {
+        const sq = lo ? bitScanForward32(lo) : 32 + bitScanForward32(hi);
+        if (lo) lo &= lo - 1;
+        else hi &= hi - 1;
+        const line = BETWEEN[king][sq];
+        const a = line.lo & bb.all.lo, b = line.hi & bb.all.hi;
+        if (!((a & own.lo) | (b & own.hi))) continue;
+        if ((a && b) || (a & (a - 1)) || (b & (b - 1))) continue;
+        const pinned = a ? bitScanForward32(a) : 32 + bitScanForward32(b);
+        if (!pins) pins = new Map();
+        pins.set(pinned, or64(line, squareBit(sq)));
+    }
+    return pins || EMPTY_PINS;
 }
 
 // --- Self-test --------------------------------------------------------------

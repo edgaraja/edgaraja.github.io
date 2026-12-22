@@ -12,10 +12,13 @@ async function main() {
         refine: { type: "string", default: "0" },
         output: { type: "string", default: __dirname },
         against: { type: "string" },
+        candidate: { type: "string" },
+        offset: { type: "string", default: "0" },
+        validation: { type: "boolean", default: false },
         help: { type: "boolean" }
     } });
     if (values.help) {
-        console.log("node benchmarks/elo-test.js [--pairs 10] [--ms 100] [--adaptive <workers>] [--levels 1400,1600,1800,2000,2200 --refine 0 | --against <engine-directory>] [--output <parent-directory>]");
+        console.log("node benchmarks/elo-test.js [--candidate <engine-directory>] [--validation] [--offset 0] [--pairs 10] [--ms 100] [--adaptive <workers>] [--levels 1400,1600,1800,2000,2200 --refine 0 | --against <engine-directory>] [--output <parent-directory>]");
         return;
     }
     if (values.against && values.levels) throw Error("Choose either --against or --levels");
@@ -36,34 +39,38 @@ async function main() {
         }
         return hash.digest("hex").slice(0, 12);
     };
-    const candidateId = fingerprint(path.join(__dirname, ".."));
+    const candidate = path.resolve(values.candidate ?? path.join(__dirname, ".."));
+    const offset = Number(values.offset);
+    if (!Number.isSafeInteger(offset) || offset < 0) throw Error("Invalid opening offset");
+    const candidateId = fingerprint(candidate);
     const baselineId = against && fingerprint(against);
     const levels = against ? [null] : (values.levels ?? "1400,1600,1800,2000,2200").split(",").map(Number);
     if (![pairs, ms].every(n => Number.isSafeInteger(n) && n > 0) ||
         levels.some(n => n !== null && (!Number.isInteger(n) || n < 1320 || n > 3190)) ||
         new Set(levels).size !== levels.length) throw Error("Check pair count, move time and unique Elo levels (1320–3190)");
-    const settings = { pairs, ms, workers, against, candidateId, baselineId, levels, output: path.resolve(values.output, "results") };
+    const settings = { pairs, ms, workers, against, candidate, offset, candidateId, baselineId, levels,
+        validation: values.validation, output: path.resolve(values.output, "results") };
     const initial = await run(settings);
     if (refine) {
         const target = initial.rating ?? (initial.score === 1 ? Math.max(...levels) : Math.min(...levels));
         const elo = Math.max(1320, Math.min(3190, target));
         console.log("Starting independent follow-up at Stockfish", elo);
-        await run({ ...settings, pairs: refine, levels: [elo], offset: pairs });
+        await run({ ...settings, pairs: refine, levels: [elo], offset: offset + pairs });
     }
 }
 
-async function run({ pairs, ms, workers, against, candidateId, baselineId, levels, output, offset = 0 }) {
+async function run({ pairs, ms, workers, against, candidate, candidateId, baselineId, levels, output, validation, offset = 0 }) {
     const { players, play } = require("./tournament");
-    const openings = require("./openings.json");
+    const openings = validation ? require("./validation.json") : require("./openings.json");
     const started = new Date().toISOString();
     const dir = reserveRunDirectory(output, started);
     const total = pairs * levels.length * 2;
     console.log(dir, total, "games at", ms, "ms/move");
-    const engines = players(against, workers);
+    const engines = players(against, workers, candidate);
     const games = [];
     try {
         await Promise.all(engines.map(engine => engine.command("uci", "uciok")));
-        const config = { started, pairs, levels, ms, workers, candidateId, baselineId, total, node: process.version, engines: engines.map(e => e.id) };
+        const config = { started, pairs, offset, validation, levels, ms, workers, candidateId, baselineId, total, node: process.version, engines: engines.map(e => e.id) };
         fs.writeFileSync(path.join(dir, "config.json"), JSON.stringify(config, null, 2));
         for (let i = 0; i < pairs; i++) {
             for (const elo of levels) {

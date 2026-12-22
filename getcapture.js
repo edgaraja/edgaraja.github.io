@@ -56,152 +56,56 @@ function resetMoveSlotPool(ply) {
     if (pool) pool.count = 0;
 }
 
-function getCapturePawnMoves(pos, piece, color, boardPos, whiteKingPos, blackKingPos, lm, ply) {
-    // Every legal move on the penultimate rank promotes. Include quiet
-    // promotions and all underpromotions in the tactical search.
-    const white = color === White;
-    if ((pos >> 3) === (white ? 6 : 1)) {
-        return getPawnMoves(pos, piece, color, boardPos, whiteKingPos, blackKingPos, lm);
-    }
-
-    const moves = [];
-    const step = white ? 8 : -8;
-    const enemy = white ? Black : White;
-    const canEnPassant = (pos >> 3) === (white ? 4 : 3) &&
-        pieceType(lm.piece) === Pawn && pieceColor(lm.piece) === enemy &&
-        lm.pos - lm.posTo === 2 * step;
-    for (let side = -1; side <= 1; side += 2) {
-        const to = pos + step + side;
-        if (!testBit64(PAWN_ATTACKS[color][pos], to)) continue;
-        const ep = canEnPassant && lm.posTo === pos + side;
-        const captured = ep ? lm.posTo : to;
-        if (pieceColor(boardPos[captured]) !== enemy) continue;
-        const move = getPooledMove(ply, piece, pos, to, boardPos[captured], false, null,
-            false, null, ep, ep ? captured : null);
-        if (isMoveValid(move, whiteKingPos, blackKingPos, boardPos)) moves.push(move);
-    }
-    return moves;
-}
-
-function getCaptureKnightMoves(pos, piece, color, boardPos, whiteKingPos, blackKingPos, ply) {
-    let moveList = [];
-
-    if (((piece) & 24) == color) {
-        const bb = syncBitboards(boardPos);
-        const enemyOcc = ((piece) & 24) == White ? bb.black : bb.white;
-        const destBB = and64(KNIGHT_ATTACKS[pos], enemyOcc);
-        forEachBit(destBB, (pos1) => {
-            let move = getPooledMove(ply, piece, pos, pos1, boardPos[pos1], false, null, false, null, false, null);
-            if (isMoveValid(move, whiteKingPos, blackKingPos, boardPos)) moveList.push(move);
-        });
-    }
-
-    return moveList;
-}
-
-function getCaptureBishopMoves(pos, piece, color, boardPos, whiteKingPos, blackKingPos, ply) {
-    let moveList = [];
-
-    if (((piece) & 24) == color) {
-        const bb = syncBitboards(boardPos);
-        const enemyOcc = ((piece) & 24) == White ? bb.black : bb.white;
-        const destBB = and64(bishopAttacks(pos, bb.all), enemyOcc);
-        forEachBit(destBB, (pos1) => {
-            let move = getPooledMove(ply, piece, pos, pos1, boardPos[pos1], false, null, false, null, false, null);
-            if (isMoveValid(move, whiteKingPos, blackKingPos, boardPos)) moveList.push(move);
-        });
-    }
-
-    return moveList;
-}
-
-function getCaptureRookMoves(pos, piece, color, boardPos, WKPos, BKPos, ply) {
-    let moveList = [];
-    piece = ((((piece) & 24)) | (((piece) & 7)) | ((true) ? 32 : 0));
-
-    if (((piece) & 24) == color) {
-        const bb = syncBitboards(boardPos);
-        const enemyOcc = ((piece) & 24) == White ? bb.black : bb.white;
-        const destBB = and64(rookAttacks(pos, bb.all), enemyOcc);
-        forEachBit(destBB, (pos1) => {
-            let move = getPooledMove(ply, piece, pos, pos1, boardPos[pos1], false, null, false, null, false, null);
-            if (isMoveValid(move, WKPos, BKPos, boardPos)) moveList.push(move);
-        });
-    }
-
-    return moveList;
-}
-
-function getCaptureQueenMoves(pos, piece, color, boardPos, WKPos, BKPos, ply) {
-    let moveList = [];
-
-    if (((piece) & 24) == color) {
-        const bb = syncBitboards(boardPos);
-        const enemyOcc = ((piece) & 24) == White ? bb.black : bb.white;
-        const destBB = and64(queenAttacks(pos, bb.all), enemyOcc);
-        forEachBit(destBB, (pos1) => {
-            let move = getPooledMove(ply, piece, pos, pos1, boardPos[pos1], false, null, false, null, false, null);
-            if (isMoveValid(move, WKPos, BKPos, boardPos)) moveList.push(move);
-        });
-    }
-    return moveList;
-}
-
-function getCaptureKingMoves(pos, piece, color, boardPos, WKPos, BKPos, ply) {
-    let moveList = [];
-    piece = ((((piece) & 24)) | (((piece) & 7)) | ((true) ? 32 : 0));
-    if (((piece) & 24) == color) {
-        const bb = syncBitboards(boardPos);
-        const enemyOcc = ((piece) & 24) == White ? bb.black : bb.white;
-        const destBB = and64(KING_ATTACKS[pos], enemyOcc);
-        forEachBit(destBB, (pos1) => {
-            let move = getPooledMove(ply, piece, pos, pos1, boardPos[pos1], false, null, false, null, false, null);
-            if (isMoveValid(move, WKPos, BKPos, boardPos)) moveList.push(move);
-        });
-    }
-
-    return moveList;
-}
-
-function getAllCaptureMoves(WTM, boardPos, lm, WKPos, BKPos, ply) {
+// Walk occupied squares in the same order as full generation. Skip empty
+// destination sets before creating moves, arrays or checking pins.
+function getAllCaptureMoves(WTM, board, lm, WKPos, BKPos, ply, inCheck) {
     resetMoveSlotPool(ply);
-    let moveList = [];
-    let color;
-    if (WTM) {
-        color = White;
-    } else {
-        color = Black;
-    }
+    const moves = [];
+    const color = WTM ? White : Black, enemy = WTM ? Black : White;
+    const king = WTM ? WKPos : BKPos;
+    const bb = syncBitboards(board);
+    const own = WTM ? bb.white : bb.black, targets = WTM ? bb.black : bb.white;
+    const step = WTM ? 8 : -8;
+    const ep = pieceType(lm.piece) === Pawn && pieceColor(lm.piece) === enemy &&
+        lm.pos - lm.posTo === 2 * step ? lm.posTo + step : -1;
+    currentKingInCheck = inCheck ?? isSquareAttacked(board, king, enemy);
+    currentPinnedMap = null;
 
-    const ownKingPos = WTM ? WKPos : BKPos;
-    const enemyColor = WTM ? Black : White;
-    currentKingInCheck = isSquareAttacked(boardPos, ownKingPos, enemyColor);
-    currentPinnedMap = currentKingInCheck ? null : computePinnedPieces(boardPos, ownKingPos, color);
-
-    // See getAllMoves (chess.js) for why: skip opponent pieces before
-    // calling a generator, and push into one array instead of
-    // moveList.concat(...) reassigning/copying on every piece.
-    for (let sq = 0; sq < 64; sq++) {
-        const piece = boardPos[sq];
-        if (((piece) & 24) !== color) continue;
-        let pieceMoves;
-        if (((piece) & 7) == Pawn) {
-            pieceMoves = getCapturePawnMoves(sq, piece, color, boardPos, WKPos, BKPos, lm, ply);
-        } else if (((piece) & 7) == King) {
-            pieceMoves = getCaptureKingMoves(sq, piece, color, boardPos, WKPos, BKPos, ply);
-        } else if (((piece) & 7) == Queen) {
-            pieceMoves = getCaptureQueenMoves(sq, piece, color, boardPos, WKPos, BKPos, ply);
-        } else if (((piece) & 7) == Rook) {
-            pieceMoves = getCaptureRookMoves(sq, piece, color, boardPos, WKPos, BKPos, ply);
-        } else if (((piece) & 7) == Knight) {
-            pieceMoves = getCaptureKnightMoves(sq, piece, color, boardPos, WKPos, BKPos, ply);
-        } else if (((piece) & 7) == Bishop) {
-            pieceMoves = getCaptureBishopMoves(sq, piece, color, boardPos, WKPos, BKPos, ply);
-        } else {
+    let lo = own.lo, hi = own.hi;
+    while (lo || hi) {
+        const from = lo ? bitScanForward32(lo) : 32 + bitScanForward32(hi);
+        if (lo) lo &= lo - 1;
+        else hi &= hi - 1;
+        const type = board[from] & 7;
+        if (type === Pawn && (from >> 3) === (WTM ? 6 : 1)) {
+            moves.push(...getPawnMoves(from, board[from], color, board, WKPos, BKPos, lm));
             continue;
         }
-        for (let i = 0; i < pieceMoves.length; i++) moveList.push(pieceMoves[i]);
+        const attacks = type === Pawn ? PAWN_ATTACKS[color][from] :
+            type === Knight ? KNIGHT_ATTACKS[from] :
+            type === Bishop ? bishopAttacks(from, bb.all) :
+            type === Rook ? rookAttacks(from, bb.all) :
+            type === Queen ? queenAttacks(from, bb.all) : KING_ATTACKS[from];
+        let destLo = attacks.lo & targets.lo, destHi = attacks.hi & targets.hi;
+        if (type === Pawn && ep >= 0 && testBit64(attacks, ep)) {
+            if (ep < 32) destLo |= 1 << ep;
+            else destHi |= 1 << ep;
+        }
+        if (!(destLo | destHi)) continue;
+        if (!currentKingInCheck && !currentPinnedMap && type !== King) {
+            currentPinnedMap = computePinnedPieces(board, king, color);
+        }
+        const piece = type === King || type === Rook ? board[from] | MOVED_BIT : board[from];
+        while (destLo || destHi) {
+            const to = destLo ? bitScanForward32(destLo) : 32 + bitScanForward32(destHi);
+            if (destLo) destLo &= destLo - 1;
+            else destHi &= destHi - 1;
+            const isEp = type === Pawn && to === ep;
+            const captured = isEp ? lm.posTo : to;
+            const move = getPooledMove(ply, piece, from, to, board[captured], false, null,
+                false, null, isEp, isEp ? captured : null);
+            if (isMoveValid(move, WKPos, BKPos, board)) moves.push(move);
+        }
     }
-
-    return moveList;
+    return moves;
 }
