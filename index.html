@@ -59,11 +59,17 @@
     <body>
         <h1>Chess</h1>
         <form class="menu" action="./AiVsAi.html">
-            <input type="hidden" name="v" value="wasm3">
-            <label>Base time per move (ms)
+            <input type="hidden" name="v" value="clock1">
+            <label>Time per move (ms)
                 <input type="number" name="ms" min="1" max="30000" value="1000" required>
             </label>
-            <small>Edgar can use up to twice the base time in complex positions. Stockfish uses the base time.</small>
+            <label>Edgar timing
+                <select name="timing">
+                    <option value="adaptive">Adaptive</option>
+                    <option value="fixed">Fixed</option>
+                </select>
+            </label>
+            <small>Adaptive allows early moves or up to twice the time. Fixed searches to the deadline and skips the opening book. Stockfish always uses its own fixed budget.</small>
             <fieldset>
                 <legend>White</legend>
                 <label>Player

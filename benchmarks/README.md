@@ -210,3 +210,19 @@ The promotion changes added ten nodes to the endgame search. The other
 two node counts stayed the same. Small timing differences can come from
 normal run-to-run variation. These positions measure search speed only.
 Estimating playing strength would require a separate match series.
+
+## Browser worker comparison
+
+Use the last two optional arguments to limit the browser pool and select
+Edgar's clock. The worker argument accepts 0 for automatic or 1 through 6
+up to the available pool size. Omitting the timing argument keeps the page
+default. Run each command three times and alternate their order.
+
+```sh
+node benchmarks/browser-replay.js benchmarks/bird.pgn 1,12,15,17,21,25,29 . 1000 1 fixed
+node benchmarks/browser-replay.js benchmarks/bird.pgn 1,12,15,17,21,25,29 . 1000 6 fixed
+```
+
+Nodes include all workers and unfinished iterations. Depth is the last
+iteration completed by the entire pool. Fixed skips the opening book.
+Forced moves, a proven mate or the depth limit can still end search early.

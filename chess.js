@@ -1439,7 +1439,9 @@ function workerStep(index, message) {
 
 async function requestAiMove(prediction = null) {
     const quick = move => ({ move, lastSearchDepth: 0, lastSearchScore: null, lastSearchTimeMs: 0, lastSearchNodes: 0 });
-    const book = getBookMove(boardPosition, whiteToMove, lastMove, WhiteKingPos, BlackKingPos);
+    // Snapshot the setting for this turn. Fixed searches also analyze book positions.
+    const adaptive = adaptiveTiming;
+    const book = adaptive && getBookMove(boardPosition, whiteToMove, lastMove, WhiteKingPos, BlackKingPos);
     if (book) return quick(book);
     const moves = sortMoves(getAllMoves(whiteToMove, boardPosition, lastMove, WhiteKingPos, BlackKingPos),
         boardPosition, whiteToMove ? Black : White, null);
@@ -1490,6 +1492,11 @@ async function requestAiMove(prediction = null) {
                 lastSearchNodes: nodes, lastSearchTimeMs: elapsed };
             renderEngineLiveInfo(leader, nodes);
             history.push({ ...leader, elapsed });
+            if (!adaptive) {
+                if (Math.abs(leader.score)>MATE_THRESHOLD) return { ...best, reason: "mate" };
+                if (elapsed>=baseMs || leader.depth>=40) return { ...best, reason: "limit" };
+                continue;
+            }
             const decision = searchTiming(history, baseMs, maxMs, prediction);
             if (decision.stop) return { ...best, reason: decision.stop };
             deadline = started + decision.deadline;
@@ -1708,10 +1715,15 @@ function createEvalBarToggle() {
     return row;
 }
 
+function setTimingMode(mode) {
+    adaptiveTiming = mode !== "fixed";
+    setThinkTimeMs(AI_BASE_TIME_MS);
+}
+
 function setThinkTimeMs(ms) {
     const clamped = Number.isFinite(ms) ? Math.max(1, Math.min(30000, Math.round(ms))) : 1000;
     AI_BASE_TIME_MS = clamped;
-    AI_MAX_TIME_MS = clamped * 2;
+    AI_MAX_TIME_MS = adaptiveTiming ? clamped * 2 : clamped;
     return clamped;
 }
 
@@ -1720,15 +1732,13 @@ function createThinkTimeControl() {
     row.className = "sidebar-setting-row think-time-row";
 
     const label = document.createElement("label");
-    label.textContent = "Base time (ms)";
-    row.title = "The engine can move early or take up to twice this time in unsettled positions.";
+    label.textContent = "Time (ms)";
     label.htmlFor = "thinkTimeInput";
     row.appendChild(label);
 
     const input = document.createElement("input");
     input.type = "number";
     input.id = "thinkTimeInput";
-    input.title = row.title;
     input.min = "1";
     input.max = "30000";
     input.step = "1";
@@ -1737,9 +1747,18 @@ function createThinkTimeControl() {
     });
     row.appendChild(input);
 
+    const mode = document.createElement("select");
+    mode.id = "timingMode";
+    mode.setAttribute("aria-label", "Edgar timing");
+    mode.title = "Edgar timing for the next move. Adaptive can finish early or use double time. Fixed skips the book and searches to the deadline.";
+    mode.add(new Option("Adaptive", "adaptive"));
+    mode.add(new Option("Fixed", "fixed"));
+    mode.addEventListener("change", () => setTimingMode(mode.value));
+    row.appendChild(mode);
     // ai.js loads after the board is created.
     window.addEventListener("load", function () {
         input.value = String(AI_BASE_TIME_MS);
+        mode.value = adaptiveTiming ? "adaptive" : "fixed";
     });
 
     return row;

@@ -108,6 +108,39 @@ check("the adaptive clock requires stable scores and honors the maximum budget",
     assert.equal(decide().stop, "mate");
 `);
 
+test("fixed timing skips the book, ignores stability and never extends", () => {
+    return vm.runInContext(`
+        (async () => {
+            assert.equal(adaptiveTiming, false);
+            assert.equal(AI_MAX_TIME_MS, 600);
+            setThinkTimeMs(1000);
+            assert.equal(AI_MAX_TIME_MS, 1000);
+            let now = 0;
+            Date.now = () => now;
+            const book = {};
+            getBookMove = () => book;
+            aiWorkerPool = [{
+                postMessage(message) {
+                    if (message.type === "stop") return;
+                    assert.equal(message.deadline, 1000);
+                    if (!message.type) {
+                        this.move = message.rootMoveSubset[0];
+                        assert.equal(message.hardDeadline, 1000);
+                    }
+                    now += 100;
+                    this.onmessage({data:{type:"depth",depth:now/100,move:this.move,score:0,nodes:now}});
+                }
+            }];
+            const result = await requestAiMove();
+            assert.equal(result.lastSearchTimeMs,1000);
+            assert.equal(result.lastSearchDepth,10);
+            setTimingMode("adaptive");
+            assert.equal(AI_MAX_TIME_MS,2000);
+            assert.equal((await requestAiMove()).move,book);
+        })()
+    `, createEngine(true, "?timing=fixed&ms=600"));
+});
+
 test("workers retry an unconfirmed bound and discard it on timeout", () => {
     return vm.runInContext(`
         (async () => {

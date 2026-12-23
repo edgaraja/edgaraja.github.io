@@ -8,12 +8,22 @@ const path = require("node:path");
 const { Chess } = require("chess.js");
 
 // Executed in the page. Workers and their tables persist between decisions.
-async function replay(line, turns, ms) {
+async function replay(line, turns, ms, workers, timing) {
     const send = data => fetch("/progress", { method: "POST", body: JSON.stringify(data) });
     const uci = m => sqName(m.pos) + sqName(m.posTo) +
         (m.isPromoted ? "  nbrq"[m.promotedTo & 7] : "");
     const moves = () => getAllMoves(whiteToMove, boardPosition, lastMove, WhiteKingPos, BlackKingPos);
     try {
+        if (workers) {
+            if (aiWorkerPool.length < workers) throw Error("Insufficient browser workers");
+            for (const worker of aiWorkerPool.splice(workers)) worker.terminate();
+        }
+        if (timing) {
+            const mode = document.getElementById("timingMode");
+            mode.value = timing;
+            mode.dispatchEvent(new Event("change"));
+            if (adaptiveTiming !== (timing === "adaptive")) throw Error("Timing control failed");
+        }
         setThinkTimeMs(ms);
         await send({ workers: aiWorkerPool.length, browser: navigator.userAgent, base: AI_BASE_TIME_MS,
             max: AI_MAX_TIME_MS });
@@ -46,7 +56,10 @@ async function replay(line, turns, ms) {
     }
 }
 
-function run(pgn, selection, root = ".", budget = "5000") {
+function run(pgn, selection, root = ".", budget = "5000", pool = "0", timing = "") {
+    const workers = Number(pool);
+    if (!Number.isInteger(workers) || workers < 0 || workers > 6 || !["", "fixed", "adaptive"].includes(timing))
+        throw Error("Use 0 (automatic) to 6 workers and fixed or adaptive timing");
     const game = new Chess();
     game.loadPgn(fs.readFileSync(pgn, "utf8"));
     const history = game.history({ verbose: true });
@@ -60,7 +73,7 @@ function run(pgn, selection, root = ".", budget = "5000") {
     const profile = fs.mkdtempSync(path.join(os.tmpdir(), "edgar-replay-"));
     const scripts = ["chess.js", "bitboard.js", "ai.js", "getcapture.js"];
     const files = new Set([...scripts, "ai-worker.js"]);
-    const args = [history.map(m => m.lan), turns, ms];
+    const args = [history.map(m => m.lan), turns, ms, workers, timing];
     const html = '<!doctype html><div id="container"></div>' +
         scripts.map(f => '<script src="/' + f + '"></script>').join("") +
         "<script>(" + replay.toString() + ")(..." + JSON.stringify(args) + ")</script>";

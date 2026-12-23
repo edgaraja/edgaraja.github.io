@@ -1921,8 +1921,11 @@ compileOpeningBook();
 // Standalone callers such as the Elo runner can set both deadlines explicitly.
 let AI_BASE_TIME_MS = 1000;
 let AI_MAX_TIME_MS = 2 * AI_BASE_TIME_MS;
+let adaptiveTiming = true;
 if (typeof window !== "undefined" && window.location) {
-    const ms = new URLSearchParams(window.location.search).get("ms");
+    const params = new URLSearchParams(window.location.search);
+    setTimingMode(params.get("timing"));
+    const ms = params.get("ms");
     if (ms) setThinkTimeMs(Number(ms));
 }
 const AI_EXTEND_MIN_DEPTH = 4; // don't react to instability before this -- shallow iterations are cheap and naturally noisy
