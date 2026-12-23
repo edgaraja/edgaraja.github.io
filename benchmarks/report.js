@@ -70,8 +70,8 @@ function writeReport(dir, config, games) {
         <td>${s.losses}</td><td>${pct(s.score)}<span class="bar"><i style="width:${pct(s.score)}"></i></span></td></tr>`).join("");
     fs.writeFileSync(path.join(dir, "report.html"), html("Chess engine match", `
         <a href="../index.html">All runs</a> &nbsp; <a href="games.pgn">Download PGN</a> &nbsp; <a href="ratings.json">Ratings JSON</a>
-        <p>${config.started.slice(0,10)} · ${clock(config)} · ${config.ms} ms ${config.workers ? "base" : "per move"} · ${games.length} of ${config.total} games · ${config.candidateId ?? "Pilot"}</p>
-        ${config.workers ? "<p>" + (config.baselineId ? "Both versions" : "The candidate") + " can move early or extend to " + 2 * config.ms + " ms. " + (config.baselineId ? "" : "Stockfish has a fixed budget. ") + "Background prediction and opening books are disabled.</p>" : ""}
+        <p>${config.started.slice(0,10)} · ${clock(config)} · ${config.ms} ms ${config.workers && !config.fixedPool ? "base" : "per move"} · ${games.length} of ${config.total} games · ${config.candidateId ?? "Pilot"}</p>
+        ${config.workers && !config.fixedPool ? "<p>" + (config.baselineId ? "Both versions" : "The candidate") + " can move early or extend to " + 2 * config.ms + " ms. " + (config.baselineId ? "" : "Stockfish has a fixed budget. ") + "Background prediction and opening books are disabled.</p>" : ""}
         <section>${label}<br><strong>${estimate(summary)}</strong><br>Approximate 95% interval &nbsp; ${range(summary)}
         <p>${summary.wins} wins · ${summary.draws} draws · ${summary.losses} losses · ${pct(summary.score)} score</p></section>
         <section><table><thead><tr><th>Opponent</th><th>Wins</th><th>Draws</th><th>Losses</th><th>Score</th></tr></thead><tbody>${rows}</tbody></table></section>

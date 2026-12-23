@@ -124,6 +124,20 @@ test("deep WASM searches preserve the root and respect a restricted move list", 
     `,ctx);
 });
 
+test("reassigned native root masks take effect between completed depths", () => {
+    const ctx=searchContext(true);
+    vm.runInContext(`
+        const legal=getAllMoves(whiteToMove,boardPosition,lastMove,WhiteKingPos,BlackKingPos);
+        const iter=searchIterations({rootMoveSubset:[legal[0]],coordinated:true,
+            maxDepth:5,deadline:Infinity,hardDeadline:Infinity});
+        for(let i=0;i<5;i++){
+            const tick=iter.next({replacement:[legal[i]],deadline:Infinity}).value;
+            if (!tick.canRebalance || tick.move!==legal[i]) throw Error("stale move mask");
+        }
+        if(!iter.next().done) throw Error("expected completed search");
+    `,ctx);
+});
+
 test("deep search retries both failed aspiration windows before reporting a score", () => {
     const ctx = searchContext(true);
     for (const center of [-500,500]) {

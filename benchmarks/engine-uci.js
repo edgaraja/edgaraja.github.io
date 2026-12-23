@@ -6,6 +6,7 @@ const readline = require("node:readline");
 
 const root = process.argv[2] || path.join(__dirname, "..");
 const workers = require.main === module ? Number(process.argv[3] || 0) : 0;
+const fixedPool = workers && process.argv[4] === "fixed";
 for (const file of ["chess.js", "bitboard.js", "ai.js", "getcapture.js"]) {
     vm.runInThisContext(fs.readFileSync(path.join(root, file), "utf8"), { filename: file });
 }
@@ -71,7 +72,7 @@ async function command(line) {
     const args = line.trim().split(/\s+/);
     switch (args[0]) {
         case "uci":
-            console.log("id name Edgar Chess" + (workers ? " adaptive x" + workers : "") + "\nid author edgaraja\nuciok");
+            console.log("id name Edgar Chess" + (workers ? (fixedPool ? " fixed x" : " adaptive x") + workers : "") + "\nid author edgaraja\nuciok");
             break;
         case "isready":
             console.log("readyok");
@@ -87,8 +88,8 @@ async function command(line) {
             const ms = Number(args[2]);
             if (args[1] !== "movetime" || !(ms > 0)) throw Error("Expected go movetime <ms>");
             if (workers) {
-                AI_BASE_TIME_MS = ms;
-                AI_MAX_TIME_MS = 2 * ms;
+                if (fixedPool) setTimingMode("fixed");
+                setThinkTimeMs(ms);
                 const result = await requestAiMove();
                 console.log("info depth " + result.lastSearchDepth + " nodes " + result.lastSearchNodes);
                 console.log("bestmove " + (result.move ? uci(result.move) : "0000"));

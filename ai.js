@@ -2301,24 +2301,32 @@ function prepareWasmSearch(moves) {
 }
 
 function* wasmIterations(options, start, hardDeadline) {
-    const moves = options.rootMoveSubset || getAllMoves(whiteToMove,boardPosition,lastMove,WhiteKingPos,BlackKingPos);
+    let moves = options.rootMoveSubset || getAllMoves(whiteToMove,boardPosition,lastMove,WhiteKingPos,BlackKingPos);
     const api = prepareWasmSearch(moves);
     const output = new Int32Array(api.memory.buffer,30000,3);
-    let best=moves[0] || null, floor=null;
+    let best=moves[0] || null, floor=null, hint=0;
     lastSearchNodes=0;
     function resume(message) {
         if (message == null) return;
         searchDeadline=Math.min(hardDeadline,message.deadline ?? message);
         floor=message.floor ?? null;
+        hint=message.hint || 0;
+        if (message.replacement) {
+            moves=message.replacement;
+            const allowed=new Uint8Array(api.memory.buffer,458752,32768);
+            allowed.fill(0);
+            for (const move of moves) allowed[rootMoveKey(move)]=1;
+        }
     }
     for (let depth=1;best && depth<=(options.maxDepth ?? 40) && Date.now()<searchDeadline;depth++) {
         const color=whiteToMove?White:Black;
+        if (options.lane) api.searchLane(options.lane,hint);
         // Worker scores use pawns, native search uses integer centipawns.
         const bound=floor===null ? -31000 : Math.floor(floor*100+1e-8);
         let id=api.iterateBound(color,depth,searchDeadline,bound);
         lastSearchNodes=output[0];
         if (id===-1) {
-            const msg=yield {depth,upper:floor,nodes:lastSearchNodes};
+            const msg=yield {depth,upper:floor,nodes:lastSearchNodes,canRebalance:true};
             resume(msg);
             if (!msg?.retry) continue;
             id=api.iterate(color,depth,searchDeadline);
@@ -2335,7 +2343,7 @@ function* wasmIterations(options, start, hardDeadline) {
         best=move;
         lastSearchDepth=depth;
         lastSearchScore=whiteToMove?score:-score;
-        resume(yield {depth,score:lastSearchScore,move,nodes:lastSearchNodes,
+        resume(yield {depth,score:lastSearchScore,move,nodes:lastSearchNodes,canRebalance:true,
             timeMs:Date.now()-start,replyKey:output[2]});
         if (score>MATE_THRESHOLD || (!options.rootMoveSubset && moves.length===1)) break;
     }

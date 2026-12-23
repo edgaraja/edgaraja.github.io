@@ -63,11 +63,11 @@ class Player {
     stop() { this.process.kill(); }
 }
 
-function players(against, workers = 0, candidate = path.join(__dirname, "..")) {
+function players(against, workers = 0, candidate = path.join(__dirname, ".."), fixedPool = false) {
     const adapter = ["--no-turbofan", path.join(__dirname, "engine-uci.js")];
     return [
-        new Player("Candidate", [...adapter, candidate, String(workers)]),
-        against ? new Player("Baseline", [...adapter, against, String(workers)]) :
+        new Player("Candidate", [...adapter, candidate, String(workers), fixedPool ? "fixed" : "adaptive"]),
+        against ? new Player("Baseline", [...adapter, against, String(workers), fixedPool ? "fixed" : "adaptive"]) :
             new Player("Stockfish", [path.join(__dirname, "node_modules/stockfish/bin/stockfish-19-single.js")])
     ];
 }

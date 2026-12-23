@@ -153,7 +153,7 @@ opening book and reports the selected move, completed depth, elapsed time
 and stopping reason. Worker startup and human-turn analysis are excluded.
 Repeat runs with identical settings to compare timings.
 
-The browser compares all move groups at each completed depth. It can stop
+In adaptive mode the browser compares all move groups at each completed depth. It can stop
 early when the move and score stay stable, or extend up to twice the base
 budget when the answer changes. Time checks are cooperative, so a busy
 worker can finish slightly late. During human play a matching background
@@ -161,6 +161,11 @@ prediction can shorten the stability check. The engine still searches the
 actual position before playing a predicted reply.
 
 By default, the Elo runner uses a fixed move budget on one thread.
+Use `--fixed-workers N` to run the browser's fixed clock with 1 to 6 workers.
+For example, `node benchmarks/elo-test.js --validation --fixed-workers 6 --ms 250 --pairs 4 --levels 2200`
+plays eight games against Stockfish. Use `node benchmarks/tactics.js . 100 6 fixed`
+for a 100 ms tactics run. Without worker or clock arguments the tactics
+script keeps its three-worker adaptive clock.
 Pass `--adaptive N` with 1–6 workers to test the browser coordinator in
 Node. The candidate can finish early or extend up to twice the base
 `--ms` setting. Stockfish keeps its fixed budget. With `--against`, both
@@ -223,6 +228,16 @@ node benchmarks/browser-replay.js benchmarks/bird.pgn 1,12,15,17,21,25,29 . 1000
 node benchmarks/browser-replay.js benchmarks/bird.pgn 1,12,15,17,21,25,29 . 1000 6 fixed
 ```
 
-Nodes include all workers and unfinished iterations. Depth is the last
-iteration completed by the entire pool. Fixed skips the opening book.
+Nodes include all workers, repeated positions and unfinished iterations.
+Adaptive searches and fixed budgets below 250 ms split the root moves.
+They report the last depth completed by the entire pool. After depth five
+the coordinator can move one alternative from a heavily loaded worker
+to the least loaded one before the next iteration.
+
+At 250 ms or more, multiple fixed-clock WASM workers each search all moves.
+Helpers break ordering ties differently and can try the current leader's
+move first. Each has a private table. The coordinator prioritizes a winning
+mate, then the deepest completed result, using agreement to break ties.
+Node counts alone do not measure how much distinct work was done.
+Fixed skips the opening book.
 Forced moves, a proven mate or the depth limit can still end search early.

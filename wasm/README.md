@@ -63,11 +63,18 @@ allocations. Keep the bridge and engine offsets synchronized.
 | 30000 | Nodes, score and predicted reply |
 | 32768 | Quiet move history |
 | 50000 | Pawn table flags and temporary push values |
+| 55296 | 256 pawn structure cache entries of 40 bytes |
 | 65536 | 96 position frames of 4096 bytes |
 | 458752 | Root subset mask |
 | 491520 | Continuation history by color and consecutive destination squares |
+| 507904 | 16384-byte filter for prior position hashes |
 | 524288 | 131072 buckets with two 16-byte transposition entries each |
 | 4718592 | Pawn endgame tables |
+
+The pawn cache holds masks for both sides, passed pawns and static scores.
+It checks both masks before reuse. King distances and blockades are
+evaluated from the current position. Repetition checks verify the full
+hash after a filter hit. Each worker owns its own memory.
 
 Frame offsets 276, 280 and 284 hold the white-relative middlegame and
 endgame totals and unsigned material phase. The extension flag is at

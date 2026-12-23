@@ -141,6 +141,52 @@ test("fixed timing skips the book, ignores stability and never extends", () => {
     `, createEngine(true, "?timing=fixed&ms=600"));
 });
 
+test("independent searches cover every root and keep the deepest completed result", () => {
+    return vm.runInContext(`
+        (async () => {
+            setTimingMode("fixed");
+            const legal = getAllMoves(true, boardPosition, lastMove, WhiteKingPos, BlackKingPos);
+            const stops = [];
+            aiWorkerPool = [0, 1, 2].map(i => ({
+                depth: 0,
+                postMessage(message) {
+                    if (message.type === "stop") { stops.push(i); return; }
+                    if (!message.type) {
+                        assert.equal(message.rootMoveSubset.length, legal.length);
+                        assert.equal(message.lane, i);
+                    }
+                    const depth = ++this.depth;
+                    const data = depth > (i===1 ? 4 : 2)
+                        ? {type:"done",nodes:depth*100}
+                        : {type:"depth",depth,nodes:100*depth,score:i,move:legal[i===1 ? 1 : 0]};
+                    this.onmessage({data});
+                }
+            }));
+            const result = await requestAiMove();
+            assert.equal(result.move,legal[1]);
+            assert.equal(result.lastSearchDepth,4);
+            assert.equal(result.lastSearchNodes,1100);
+            assert.deepEqual(stops.sort(),[0,1,2]);
+        })()
+    `, createEngine());
+});
+
+test("balancing transfers one alternative without dropping the principal move", () => {
+    vm.runInContext(`
+        const moves = getAllMoves(true,boardPosition,lastMove,WhiteKingPos,BlackKingPos);
+        const sets = [moves.slice(0,4),moves.slice(4)];
+        const ticks = [6000,2500].map((nodes,i)=>({
+            depth:6,nodes,canRebalance:true,move:sets[i].at(-1)
+        }));
+        assert.equal(balanceRootMoves(sets,ticks,[4500,1000]),false);
+        assert.equal(balanceRootMoves(sets,ticks,[1000,2000]),true);
+        assert.equal(sets[0].length,3);
+        assert.ok(sets[0].includes(ticks[0].move));
+        assert.deepEqual(new Set(sets.flat()),new Set(moves));
+        assert.equal(sets.flat().length,moves.length);
+    `,createEngine());
+});
+
 test("workers retry an unconfirmed bound and discard it on timeout", () => {
     return vm.runInContext(`
         (async () => {

@@ -9,7 +9,11 @@ async function run() {
     const ms = Number(process.argv[3] ?? 100);
     if (!Number.isInteger(ms) || ms <= 0) throw Error("Expected a positive move budget");
     const tasks = require("./puzzles.json");
-    const engine = new Player("Candidate", ["--no-turbofan", path.join(__dirname,"engine-uci.js"), root, "3"]);
+    const workers = Number(process.argv[4] ?? 3);
+    const timing = process.argv[5] ?? "adaptive";
+    if (!Number.isInteger(workers) || workers<1 || workers>6 || !["adaptive","fixed"].includes(timing))
+        throw Error("Expected 1 to 6 workers and fixed or adaptive timing");
+    const engine = new Player("Candidate", ["--no-turbofan", path.join(__dirname,"engine-uci.js"), root, String(workers), timing]);
     let solved = 0, elapsed = 0;
     const misses = [];
     try {

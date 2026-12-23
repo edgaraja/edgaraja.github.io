@@ -7,6 +7,11 @@ export { attacker, attacks, pins }
 const ROOT=65536, TT=524288, MATE=30000
 let nodes=0, stopped=false, limit:f64=0, prior=0, allowed=0
 let best=0, answer=0, reply=0, deep=false
+let lane=0, hint=0
+export function searchLane(index:i32,leader:i32):void {
+  lane=index
+  hint=leader
+}
 @inline function bit(s:i32):u64 { return u64(1)<<s }
 @inline function piece(b:i32,s:i32):i32 { return load<u8>(b+s) }
 @inline function bits(b:i32,p:i32):u64 { return load<u64>(b+64+8*p) }
@@ -133,6 +138,34 @@ export function perft(b:i32,c:i32,d:i32):i64 {
 @inline function distance(a:i32,b:i32):i32 {
   return max(abs((a&7)-(b&7)),abs((a>>3)-(b>>3)))
 }
+// 128 slots per color. Verify both full masks on a hit. King distances
+// and blockades depend on other pieces and are computed outside the cache.
+function pawnInfo(color:i32,pawns:u64,other:u64):i32 {
+  let mix=pawns^(other<<7)^(other>>11)
+  mix^=mix>>32
+  let index=i32((mix^(mix>>16)^(mix>>8))&127)
+  let a=55296+40*(index+(color==8?0:128))
+  if(load<u64>(a)==pawns && load<u64>(a+8)==other) return a
+  let side=0,mg=0,eg=0,passers:u64=0,src=pawns
+  while(src){
+    let s=i32(ctz(src)), file=u64(0x0101010101010101)<<(s&7)
+    src&=src-1
+    let adj=((s&7)?file>>1:u64(0))|((s&7)<7?file<<1:u64(0))
+    if(!(pawns&adj)) side-=12
+    if(pawns&file&~bit(s)) side-=8
+    let rank=(s^(color==8?0:56))>>3
+    if(table(color==8?0:1,s)&pawns) side+=3+rank
+    let front=color==8?u64(-1)<<((rank+1)*8):u64(-1)>>((rank+1)*8)
+    if(!(other&front&(file|adj))){
+      mg+=rank*rank
+      eg+=rank*rank*3
+      passers|=bit(s)
+    }
+  }
+  store<u64>(a,pawns); store<u64>(a+8,other); store<u64>(a+16,passers)
+  store<i32>(a+24,side); store<i32>(a+28,mg); store<i32>(a+32,eg)
+  return a
+}
 // Taper the original piece-square tables by remaining material.
 function evaluate(b:i32,c:i32):i32 {
   let perspective=c==8?1:-1
@@ -141,34 +174,25 @@ function evaluate(b:i32,c:i32):i32 {
   for(let color=8;color<=16;color+=8){
     let sign=color==c?1:-1, own=bits(b,color), enemy=24-color
     let pawns=bits(b,color+1), other=bits(b,enemy+1)
-    let danger:u64=0, scan=other
-    while(scan){
-      danger|=table(color==8?0:1,i32(ctz(scan)))
-      scan&=scan-1
-    }
+    let left=other&u64(0xfefefefefefefefe),right=other&u64(0x7f7f7f7f7f7f7f7f)
+    let danger=color==8?(left>>9)|(right>>7):(left<<7)|(right<<9)
+    let info=pawnInfo(color,pawns,other)
+    side+=sign*load<i32>(info+24)
+    mg+=sign*load<i32>(info+28)
+    eg+=sign*load<i32>(info+32)
     if(popcnt(bits(b,color+3))>=2) side+=sign*32
     let us=king(b,color),them=king(b,enemy),ring=table(3,them)
     let attackers=0,pressure=0
-    let src=own
+    let src=(own&~pawns)|load<u64>(info+16)
     while(src){
       let s=i32(ctz(src)), k=piece(b,s)&7
       src&=src-1
       let file=u64(0x0101010101010101)<<(s&7)
       if(k==1){
-        let adj=((s&7)?file>>1:u64(0))|((s&7)<7?file<<1:u64(0))
-        if(!(pawns&adj)) side-=sign*12
-        if(pawns&file&~bit(s)) side-=sign*8
         let rank=(s^(color==8?0:56))>>3
-        let supported=(table(color==8?0:1,s)&pawns)!=0
-        if(supported) side+=sign*(3+rank)
-        let front=color==8?u64(-1)<<((rank+1)*8):u64(-1)>>((rank+1)*8)
-        if(!(other&front&(file|adj))){
-          mg+=sign*rank*rank
-          eg+=sign*rank*rank*3
-          let push=s+(color==8?8:-8)
-          eg+=sign*rank*(distance(them,push)-distance(us,push))
-          if(!(o&bit(push))) eg+=sign*rank*2
-        }
+        let push=s+(color==8?8:-8)
+        eg+=sign*rank*(distance(them,push)-distance(us,push))
+        if(!(o&bit(push))) eg+=sign*rank*2
       }else if(k<6){
         let moves=targets(s,k,o)&~own
         side+=sign*(i32(popcnt(moves&~danger))-(k<=3?4:7))*(k<=3?4:k==4?2:1)
@@ -252,6 +276,12 @@ function order(b:i32,c:i32,end:i32,pv:i32):void {
     else if(m==load<i32>(b+272)) score=40000
     else if(prev>=0) score+=load<i16>(continuation(c,prev,m))
     if(m==pv) score=100000
+    if(lane){
+      // Helpers break otherwise equal scores differently. Preserve the
+      // primary search and the relative order of unequal heuristic scores.
+      score=score*16+(((m*0x9e3779b1) >>> (lane*3))&15)
+      if(b==ROOT && m==hint) score=1700000
+    }
     store<i32>(i+4,score)
   }
 }
@@ -269,8 +299,10 @@ function draw(b:i32,h:i32):bool {
   let barrier=load<i32>(b+264)
   for(let a=b-8192;a>barrier;a-=8192)
     if(hash(a)==h && ++count==2) return true
-  for(let j=0;j<(barrier==ROOT?prior:0);j++)
-    if(load<i32>(28000+j*4)==h && ++count==2) return true
+  if(barrier==ROOT && load<u8>(507904+(h&16383))){
+    for(let j=0;j<prior;j++)
+      if(load<i32>(28000+j*4)==h && ++count==2) return true
+  }
   let heavy=bits(b,9)|bits(b,17)|bits(b,12)|bits(b,20)|bits(b,13)|bits(b,21)
   return !heavy && popcnt(occ(b))<=3
 }
@@ -426,6 +458,9 @@ export function init(c:i32,ep:i32,count:i32,subset:i32):void {
   store<i32>(ROOT+292,-1)
   memory.fill(491520,0,16384)
   prior=count; allowed=subset; best=0; nodes=0
+  lane=0; hint=0
+  memory.fill(507904,0,16384)
+  for(let i=0;i<count;i++) store<u8>(507904+(load<i32>(28000+4*i)&16383),1)
   memory.fill(32768,0,16384)
   memory.fill(TT,0,4194304)
   for(let i=0;i<96;i++) store<i32>(ROOT+i*4096+272,0)

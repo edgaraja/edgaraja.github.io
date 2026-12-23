@@ -8,6 +8,7 @@ async function main() {
         pairs: { type: "string", default: "10" },
         ms: { type: "string", default: "100" },
         adaptive: { type: "string" },
+        "fixed-workers": { type: "string" },
         levels: { type: "string" },
         refine: { type: "string", default: "0" },
         output: { type: "string", default: __dirname },
@@ -18,14 +19,16 @@ async function main() {
         help: { type: "boolean" }
     } });
     if (values.help) {
-        console.log("node benchmarks/elo-test.js [--candidate <engine-directory>] [--validation] [--offset 0] [--pairs 10] [--ms 100] [--adaptive <workers>] [--levels 1400,1600,1800,2000,2200 --refine 0 | --against <engine-directory>] [--output <parent-directory>]");
+        console.log("node benchmarks/elo-test.js [--candidate <engine-directory>] [--validation] [--offset 0] [--pairs 10] [--ms 100] [--adaptive <workers> | --fixed-workers <workers>] [--levels 1400,1600,1800,2000,2200 --refine 0 | --against <engine-directory>] [--output <parent-directory>]");
         return;
     }
     if (values.against && values.levels) throw Error("Choose either --against or --levels");
     const pairs = Number(values.pairs), ms = Number(values.ms);
-    const workers = Number(values.adaptive ?? 0);
-    if (values.adaptive !== undefined && (!Number.isInteger(workers) || workers < 1 || workers > 6)) {
-        throw Error("--adaptive requires 1 to 6 workers");
+    const fixedPool = values["fixed-workers"] !== undefined;
+    if (fixedPool && values.adaptive !== undefined) throw Error("Choose one clock mode");
+    const workers = Number(values["fixed-workers"] ?? values.adaptive ?? 0);
+    if ((fixedPool || values.adaptive !== undefined) && (!Number.isInteger(workers) || workers < 1 || workers > 6)) {
+        throw Error("Worker clock requires 1 to 6 workers");
     }
     const refine = Number(values.refine);
     if (!Number.isSafeInteger(refine) || refine < 0 || (values.against && refine)) {
@@ -48,7 +51,7 @@ async function main() {
     if (![pairs, ms].every(n => Number.isSafeInteger(n) && n > 0) ||
         levels.some(n => n !== null && (!Number.isInteger(n) || n < 1320 || n > 3190)) ||
         new Set(levels).size !== levels.length) throw Error("Check pair count, move time and unique Elo levels (1320–3190)");
-    const settings = { pairs, ms, workers, against, candidate, offset, candidateId, baselineId, levels,
+    const settings = { pairs, ms, workers, fixedPool, against, candidate, offset, candidateId, baselineId, levels,
         validation: values.validation, output: path.resolve(values.output, "results") };
     const initial = await run(settings);
     if (refine) {
@@ -59,18 +62,18 @@ async function main() {
     }
 }
 
-async function run({ pairs, ms, workers, against, candidate, candidateId, baselineId, levels, output, validation, offset = 0 }) {
+async function run({ pairs, ms, workers, fixedPool, against, candidate, candidateId, baselineId, levels, output, validation, offset = 0 }) {
     const { players, play } = require("./tournament");
     const openings = validation ? require("./validation.json") : require("./openings.json");
     const started = new Date().toISOString();
     const dir = reserveRunDirectory(output, started);
     const total = pairs * levels.length * 2;
     console.log(dir, total, "games at", ms, "ms/move");
-    const engines = players(against, workers, candidate);
+    const engines = players(against, workers, candidate, fixedPool);
     const games = [];
     try {
         await Promise.all(engines.map(engine => engine.command("uci", "uciok")));
-        const config = { started, pairs, offset, validation, levels, ms, workers, candidateId, baselineId, total, node: process.version, engines: engines.map(e => e.id) };
+        const config = { started, pairs, offset, validation, levels, ms, workers, fixedPool, candidateId, baselineId, total, node: process.version, engines: engines.map(e => e.id) };
         fs.writeFileSync(path.join(dir, "config.json"), JSON.stringify(config, null, 2));
         for (let i = 0; i < pairs; i++) {
             for (const elo of levels) {

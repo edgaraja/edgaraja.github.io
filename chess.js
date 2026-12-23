@@ -1437,6 +1437,66 @@ function workerStep(index, message) {
     });
 }
 
+// Every lane covers every legal move, so completed depths are comparable
+// without a barrier. Never combine a partial score with a completed one.
+async function independentSearch(moves, count, started, deadline) {
+    const nodes = new Array(count).fill(0);
+    const completed = new Array(count);
+    let leader = null;
+    const total = () => nodes.reduce((sum,n) => sum+n,0);
+    async function run(lane) {
+        let message = { boardPosition, whiteToMove, lastMove, WhiteKingPos, BlackKingPos,
+            pieceCount, positionHistory, rootMoveSubset:moves, deadline, hardDeadline:deadline, lane };
+        try {
+            while (true) {
+                const tick = await workerStep(lane,message);
+                nodes[lane] = tick.nodes;
+                if (tick.type !== "depth") break;
+                completed[lane] = tick;
+                if (!leader || tick.depth > leader.depth) {
+                    leader = tick;
+                    renderEngineLiveInfo(tick,total());
+                }
+                if (Date.now()>=deadline || Math.abs(tick.score)>MATE_THRESHOLD || tick.depth>=40) break;
+                message = { type:"continue", deadline,
+                    hint:lane && leader.depth>tick.depth ? rootMoveKey(leader.move) : 0 };
+            }
+        } finally {
+            aiWorkerPool[lane].postMessage({ type:"stop" });
+        }
+    }
+    // Drain all outstanding messages even on failure before reusing the pool.
+    const finished = await Promise.allSettled(Array.from({length:count},(_,i)=>run(i)));
+    const failure = finished.find(r=>r.status==="rejected");
+    if (failure) throw failure.reason;
+    const results = completed.filter(Boolean);
+    const votes = t => results.filter(r=>moveEquals(t.move,r.move)).length;
+    const sign = whiteToMove ? 1 : -1;
+    const mate = t => sign*t.score>MATE_THRESHOLD;
+    results.sort((a,b)=> Number(mate(b))-Number(mate(a)) ||
+        (mate(a) ? sign*(b.score-a.score) : b.depth-a.depth || votes(b)-votes(a)));
+    const winner = results[0];
+    return { move:winner?.move || moves[0], lastSearchDepth:winner?.depth || 0,
+        lastSearchScore:winner?.score ?? null, lastSearchNodes:total(),
+        lastSearchTimeMs:Date.now()-started, reason:winner && mate(winner) ? "mate" : "deadline" };
+}
+
+// In split searches keep each worker's principal move and its warm table.
+// Transfer a trailing move only after a large imbalance at a completed depth.
+function balanceRootMoves(subsets, ticks, previousNodes) {
+    if (ticks.length<2 || ticks[0].depth<5 || ticks.some(t=>!t.canRebalance)) return false;
+    const loads=ticks.map((tick,i)=>tick.nodes-previousNodes[i]);
+    const slow=loads.indexOf(Math.max(...loads));
+    const fast=loads.indexOf(Math.min(...loads));
+    if (loads[slow]<2048 || loads[slow]<=2*loads[fast] || subsets[slow].length<=1) return false;
+    const from=subsets[slow];
+    const index=from.length-1;
+    const keep=ticks[slow].move;
+    const pick=keep && moveEquals(from[index],keep) ? index-1 : index;
+    subsets[fast].push(from.splice(pick,1)[0]);
+    return true;
+}
+
 async function requestAiMove(prediction = null) {
     const quick = move => ({ move, lastSearchDepth: 0, lastSearchScore: null, lastSearchTimeMs: 0, lastSearchNodes: 0 });
     // Snapshot the setting for this turn. Fixed searches also analyze book positions.
@@ -1453,9 +1513,15 @@ async function requestAiMove(prediction = null) {
     if (hint > 0) moves.unshift(moves.splice(hint, 1)[0]);
     const count = Math.min(moves.length, aiWorkerPool.length);
     if (!count) throw Error("No search workers available");
+    if (!adaptive && AI_BASE_TIME_MS>=250 && count>1 && attackEngine?.api.searchLane) {
+        const start = Date.now();
+        return independentSearch(moves,count,start,start+AI_BASE_TIME_MS);
+    }
     const subsets = Array.from({ length: count }, () => []);
     moves.forEach((move, i) => subsets[i % count].push(move));
 
+    let repartition = false;
+    let previousNodes = subsets.map(()=>0);
     const started = Date.now();
     const baseMs = AI_BASE_TIME_MS, maxMs = AI_MAX_TIME_MS;
     const history = [];
@@ -1468,7 +1534,8 @@ async function requestAiMove(prediction = null) {
             const floor = history.length >= 3 && Math.abs(best.lastSearchScore) < MATE_THRESHOLD
                 ? sign * best.lastSearchScore - 0.35 : null;
             let ticks = await Promise.all(subsets.map((rootMoveSubset, i) => workerStep(i,
-                history.length ? { type: "continue", deadline, floor: i === leaderIndex ? null : floor } : {
+                history.length ? { type: "continue", deadline, floor: i === leaderIndex ? null : floor,
+                    replacement:repartition ? rootMoveSubset : undefined } : {
                     boardPosition, whiteToMove, lastMove, WhiteKingPos, BlackKingPos, pieceCount,
                     positionHistory, rootMoveSubset, deadline, hardDeadline: started + maxMs,
                 })));
@@ -1492,6 +1559,8 @@ async function requestAiMove(prediction = null) {
                 lastSearchNodes: nodes, lastSearchTimeMs: elapsed };
             renderEngineLiveInfo(leader, nodes);
             history.push({ ...leader, elapsed });
+            repartition = balanceRootMoves(subsets,ticks,previousNodes);
+            previousNodes = ticks.map(t=>t.nodes);
             if (!adaptive) {
                 if (Math.abs(leader.score)>MATE_THRESHOLD) return { ...best, reason: "mate" };
                 if (elapsed>=baseMs || leader.depth>=40) return { ...best, reason: "limit" };
