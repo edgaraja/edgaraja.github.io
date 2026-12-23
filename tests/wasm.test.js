@@ -104,3 +104,22 @@ for (const wasm of [true,false]) {
         `,ctx);
     });
 }
+
+test("deep WASM searches preserve the root and respect a restricted move list", () => {
+    const ctx = searchContext(true);
+    vm.runInContext(`
+        boardPosition.fill(0);
+        pieceCount=0;
+        generatePieces(defaultFEN);
+        const original = boardPosition.join();
+        const allowedRoots = getAllMoves(true, boardPosition, lastMove, WhiteKingPos, BlackKingPos)
+            .filter(m => m.pos === 12 || m.pos === 11);
+        for (let i = 0; i < 2; i++) {
+            const chosen = playAi2({rootMoveSubset:allowedRoots, maxDepth:8,
+                deadline:Infinity, hardDeadline:Infinity});
+            if (!allowedRoots.some(m=>moveEquals(m,chosen)) || lastSearchDepth!==8 ||
+                boardPosition.join()!==original || !whiteToMove)
+                throw Error("Search changed the root or escaped its worker subset");
+        }
+    `,ctx);
+});

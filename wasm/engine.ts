@@ -45,6 +45,7 @@ function rights(b:i32):i32 {
 function make(b:i32,c:i32,m:i32):bool {
   let f=m>>9,t=(m>>3)&63,p=piece(b,f),k=p&7,n=b+4096
   memory.copy(n,b,264)
+  store<i32>(n+264,load<i32>(b+264))
   set(n,f,0)
   if(k==1 && t==load<i32>(b+260)) set(n,t^(8),0)
   if(k==6 && abs(t-f)==2){
@@ -186,23 +187,27 @@ function pick(i:i32,end:i32):i32 {
 }
 function draw(b:i32,h:i32):bool {
   let count=0
-  for(let a=b-8192;a>ROOT;a-=8192)
+  // Positions before a synthetic pass cannot be reached by legal repetition.
+  let barrier=load<i32>(b+264)
+  for(let a=b-8192;a>barrier;a-=8192)
     if(hash(a)==h && ++count==2) return true
-  for(let j=0;j<prior;j++)
+  for(let j=0;j<(barrier==ROOT?prior:0);j++)
     if(load<i32>(28000+j*4)==h && ++count==2) return true
   let heavy=bits(b,9)|bits(b,17)|bits(b,12)|bits(b,20)|bits(b,13)|bits(b,21)
   return !heavy && popcnt(occ(b))<=3
 }
-function search(b:i32,c:i32,d:i32,alpha:i32,beta:i32,ply:i32):i32 {
+function search(b:i32,c:i32,d:i32,alpha:i32,beta:i32,ply:i32,passed:bool=false):i32 {
   if((++nodes&255)==0 && now()>=limit) stopped=true
   if(stopped || ply>=94) return 0
   let h=hash(b)
-  if(ply && draw(b,h)) return 0
+  if(ply && !passed && draw(b,h)) return 0
   if(ply && popcnt(occ(b))==3 && (bits(b,9)|bits(b,17))!=0) return pawnScore(b,c)
   let slot=entry(h),pv=0,start=alpha
   if(load<i32>(slot)==h){
     pv=load<i32>(slot+4)
-    if(ply && load<i16>(slot+8)>=d && pv){
+    // A fail-low node has an upper bound even without a preferred move.
+    let storedDepth=i32(load<i16>(slot+8))
+    if(ply && storedDepth>0 && storedDepth>=d){
       let val:i32=load<i16>(slot+10),flag=load<i32>(slot+12)
       if(val>29000) val-=ply
       if(val< -29000) val+=ply
@@ -210,6 +215,19 @@ function search(b:i32,c:i32,d:i32,alpha:i32,beta:i32,ply:i32):i32 {
     }
   }
   let check=attacked(b,king(b,c),24-c)
+  // Probe a pass only at non-PV nodes with enough material to avoid
+  // typical zugzwangs. Never pass twice or use a probe to announce mate.
+  if(!passed && !check && d>=4 && beta==alpha+1 && abs(beta)<29000 &&
+     popcnt(bits(b,c)&~bits(b,c+1))>=3 && popcnt(occ(b))>=12 && evaluate(b,c)>=beta){
+    let child=b+4096
+    memory.copy(child,b,264)
+    store<i32>(child+256,key(b)^load<i32>(27048))
+    store<i32>(child+260,-1)
+    store<i32>(child+264,child)
+    let probe=-search(child,24-c,d-3-d/5,-beta,1-beta,ply+1,true)
+    if(stopped) return 0
+    if(probe>=beta && probe<29000) return beta
+  }
   if(d<=0 && !check){
     let stand=evaluate(b,c)
     if(stand>=beta) return stand
@@ -253,7 +271,7 @@ function search(b:i32,c:i32,d:i32,alpha:i32,beta:i32,ply:i32):i32 {
     }
   }
   if(!legal && (check || d>0)) return check?ply-MATE:0
-  if(d>0 && move){
+  if(d>0 && (move || (d>=4 && popcnt(occ(b))>=12))){
     store<i32>(slot,h); store<i32>(slot+4,move)
     store<i16>(slot+8,d)
     store<i16>(slot+10,alpha>29000?alpha+ply:alpha< -29000?alpha-ply:alpha)
@@ -269,6 +287,7 @@ export function init(c:i32,ep:i32,count:i32,subset:i32):void {
   }
   store<i32>(ROOT+256,key(ROOT)^rights(ROOT)^(c==16?load<i32>(27048):0))
   store<i32>(ROOT+260,ep)
+  store<i32>(ROOT+264,ROOT)
   prior=count; allowed=subset; best=0; nodes=0
   memory.fill(32768,0,16384)
   memory.fill(TT,0,4194304)
