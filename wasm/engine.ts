@@ -6,7 +6,7 @@ export { attacker, attacks, pins }
 @external("env","now") declare function now():f64
 const ROOT=65536, TT=524288, MATE=30000
 let nodes=0, stopped=false, limit:f64=0, prior=0, allowed=0
-let best=0, answer=0, reply=0
+let best=0, answer=0, reply=0, deep=false
 @inline function bit(s:i32):u64 { return u64(1)<<s }
 @inline function piece(b:i32,s:i32):i32 { return load<u8>(b+s) }
 @inline function bits(b:i32,p:i32):u64 { return load<u64>(b+64+8*p) }
@@ -215,6 +215,11 @@ function search(b:i32,c:i32,d:i32,alpha:i32,beta:i32,ply:i32,passed:bool=false):
     }
   }
   let check=attacked(b,king(b,c),24-c)
+  // A shallow non-PV position comfortably above beta seldom needs
+  // a full search. Keep sparse endings, checks and mate windows exact.
+  let scout=beta==alpha+1 && abs(beta)<29000
+  if(deep && scout && !check && d>0 && d<=3 && popcnt(occ(b))>=12 &&
+     popcnt(bits(b,c)&~bits(b,c+1))>=3 && evaluate(b,c)>=beta+130*d) return beta
   // Probe a pass only at non-PV nodes with enough material to avoid
   // typical zugzwangs. Never pass twice or use a probe to announce mate.
   if(!passed && !check && d>=4 && beta==alpha+1 && abs(beta)<29000 &&
@@ -240,13 +245,23 @@ function search(b:i32,c:i32,d:i32,alpha:i32,beta:i32,ply:i32,passed:bool=false):
     let m=pick(i,end)
     if(!ply && allowed && !load<u8>(458752+m)) continue
     if(!make(b,c,m)) continue
-    let quiet=!(m&7) && !piece(b,(m>>3)&63)
+    let quiet=!(m&7) && !piece(b,(m>>3)&63) && ((m>>3)&63)!=load<i32>(b+260)
     let depth=d-1,score=0
     if(legal++==0){
       score=-search(b+4096,24-c,depth,-beta,-alpha,ply+1)
     }else{
-      let cut=d>=3 && legal>4 && quiet && !check && !attacked(b+4096,king(b+4096,24-c),c)
-      let reduction=cut?(legal>10 && d>=5?2:1):0
+      // Reduce late quiet alternatives more aggressively at scout nodes.
+      // Any improvement must survive a full-depth re-search.
+      let cut=d>=3 && legal>(deep?3:4) && quiet && !check && (!deep || m!=load<i32>(b+272)) &&
+        !attacked(b+4096,king(b+4096,24-c),c)
+      let reduction=0
+      if(cut && !deep) reduction=legal>10 && d>=5?2:1
+      if(cut && deep){
+        reduction=1
+        if(d>=4 && (legal>=8 || scout)) reduction++
+        if(d>=6 && legal>=12 && scout) reduction++
+        if(d>=8 && legal>=20) reduction++
+      }
       score=-search(b+4096,24-c,depth-reduction,-alpha-1,-alpha,ply+1)
       if(reduction && score>alpha) score=-search(b+4096,24-c,depth,-alpha-1,-alpha,ply+1)
       if(score>alpha && score<beta) score=-search(b+4096,24-c,depth,-beta,-alpha,ply+1)
@@ -295,7 +310,18 @@ export function init(c:i32,ep:i32,count:i32,subset:i32):void {
 }
 export function iterate(c:i32,d:i32,deadline:f64):i32 {
   limit=deadline; stopped=false; answer=0; reply=0
-  let score=search(ROOT,c,d,-31000,31000,0)
+  // Start near the last completed score, retrying outside the window
+  // before exposing a move or score to the coordinator.
+  let center=load<i32>(30004)
+  deep=d>=8
+  let narrow=deep && best!=0 && abs(center)<29000
+  let lo=narrow?center-32:-31000, hi=narrow?center+32:31000
+  let score=search(ROOT,c,d,lo,hi,0)
+  if(!stopped && (score<=lo || score>=hi)){
+    if(answer) best=answer
+    answer=0; reply=0
+    score=search(ROOT,c,d,-31000,31000,0)
+  }
   store<i32>(30000,nodes)
   if(stopped || !answer) return 0
   best=answer

@@ -123,3 +123,26 @@ test("deep WASM searches preserve the root and respect a restricted move list", 
         }
     `,ctx);
 });
+
+test("deep search retries both failed aspiration windows before reporting a score", () => {
+    const ctx = searchContext(true);
+    for (const center of [-500,500]) {
+        ctx.center=center;
+        const score=vm.runInContext(`
+            (() => {
+                boardPosition.fill(0);
+                pieceCount=0;
+                generatePieces(defaultFEN);
+                const moves=getAllMoves(true,boardPosition,lastMove,WhiteKingPos,BlackKingPos);
+                const api=prepareWasmSearch(moves);
+                for(let d=1;d<=7;d++) api.iterate(White,d,Infinity);
+                const output=new Int32Array(api.memory.buffer,30000,3);
+                output[1]=center;
+                const id=api.iterate(White,8,Infinity);
+                if (!moves.some(m=>rootMoveKey(m)===id)) throw Error("Invalid retry move");
+                return output[1];
+            })()
+        `,ctx);
+        assert.ok(Math.abs(score)<150, "Returned a bound instead of the completed score");
+    }
+});
