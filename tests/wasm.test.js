@@ -146,3 +146,58 @@ test("deep search retries both failed aspiration windows before reporting a scor
         assert.ok(Math.abs(score)<150, "Returned a bound instead of the completed score");
     }
 });
+
+test("static exchange accounts for defenders, x-rays, en passant and promotions", () => {
+    const ctx = searchContext(true);
+    for (const [fen,from,to,promo,ep,expected] of [
+        ["4k3/8/8/3p4/8/8/8/3QK3",3,35,0,-1,100],
+        ["3rk3/8/8/3p4/8/8/8/3QK3",3,35,0,-1,-830],
+        ["3rk3/8/8/3p4/8/8/3Q4/3RK3",11,35,0,-1,-330],
+        ["4k3/8/8/3pP3/8/8/8/4K3",36,43,0,43,100],
+        ["4k3/P7/8/8/8/8/8/4K3",48,56,5,-1,830]
+    ]) {
+        Object.assign(ctx,{fen,ep,moveId:(from<<9)|(to<<3)|promo});
+        const result=vm.runInContext(`
+            (() => {
+                boardPosition.fill(0);
+                pieceCount=0;
+                generatePieces(fen);
+                const api=prepareWasmSearch([]);
+                api.init(White,ep,0,0);
+                return api.see(65536,White,moveId);
+            })()
+        `,ctx);
+        assert.equal(result,expected,fen);
+    }
+});
+
+test("incremental evaluation matches rebuilding after special moves", () => {
+    const ctx=searchContext(true);
+    for (const [fen,from,to,promo,ep] of [
+        ["4k3/8/8/8/8/8/8/R3K2R",4,6,0,-1],
+        ["4k3/8/8/8/8/8/8/R3K2R",4,2,0,-1],
+        ["4k3/8/8/3pP3/8/8/8/4K3",36,43,0,43],
+        ["1r2k3/P7/8/8/8/8/8/4K3",48,57,2,-1],
+        ["1r2k3/P7/8/8/8/8/8/4K3",48,57,5,-1]
+    ]) {
+        Object.assign(ctx,{fen,ep,moveId:(from<<9)|(to<<3)|promo});
+        const result=vm.runInContext(`
+            (() => {
+                boardPosition.fill(0);
+                pieceCount=0;
+                generatePieces(fen);
+                const api=prepareWasmSearch([]), mem=api.memory.buffer;
+                const root=65536,child=root+4096;
+                new Uint8Array(mem,458752,32768)[moveId]=1;
+                api.init(White,ep,0,1);
+                if(api.iterate(White,1,Infinity)!==moveId) throw Error("Expected forced move");
+                const incremental=new Int32Array(mem,child+276,3).slice();
+                new Uint8Array(mem,root,64).set(new Uint8Array(mem,child,64));
+                api.init(Black,-1,0,0);
+                const rebuilt=new Int32Array(mem,root+276,3);
+                return incremental.every((v,i)=>v===rebuilt[i]);
+            })()
+        `,ctx);
+        assert.ok(result,fen);
+    }
+});

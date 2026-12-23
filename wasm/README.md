@@ -15,6 +15,8 @@ npm install --prefix benchmarks/results/compiler --ignore-scripts assemblyscript
 node wasm/build.js
 node --test tests/engine.test.js tests/wasm.test.js benchmarks/tournament.test.js
 node benchmarks/search.js 7
+node benchmarks/search.js 3 . 5
+node benchmarks/search.js 3 . 0 1000
 node benchmarks/tactics.js . 100
 node benchmarks/browser-replay.js benchmarks/bird.pgn 12,15,17,21,25,29 . 500
 node benchmarks/elo-test.js --validation --levels 2000,2200 --pairs 4 --ms 100
@@ -33,6 +35,11 @@ sources. The replay requires local Chrome. Set CHROME_PATH if necessary.
   repetition, alpha-beta search with principal variation search and late
   move reductions, capture search, ordering, evaluation, transpositions and
   the king-and-pawn solver. Its only imported function is the clock.
+- Worker scores are White-relative in the UI and side-to-move relative in
+  the native search. iterateBound returns -1 for a failed coordinator
+  threshold, 0 for an interrupted search or no move, and a positive move ID
+  for a completed result. If no exact worker result reaches the threshold,
+  the coordinator requests full retries at that same depth.
 - attacks.ts provides shared attack calculations, attack maps and pins.
 - JavaScript keeps the game and UI state, root move objects, opening book,
   worker scheduling and Stockfish integration. The original JS engine is
@@ -58,10 +65,26 @@ allocations. Keep the bridge and engine offsets synchronized.
 | 50000 | Pawn table flags and temporary push values |
 | 65536 | 96 position frames of 4096 bytes |
 | 458752 | Root subset mask |
-| 524288 | 262144 transposition entries of 16 bytes |
+| 491520 | Continuation history by color and consecutive destination squares |
+| 524288 | 131072 buckets with two 16-byte transposition entries each |
 | 4718592 | Pawn endgame tables |
 
+Frame offsets 276, 280 and 284 hold the white-relative middlegame and
+endgame totals and unsigned material phase. The extension flag is at
+288 and the preceding destination at 292. Offset 272 holds a killer
+move specific to the ply and must survive sibling board copies.
+
 ## Validation
+
+The fourth search benchmark argument sets a fixed clock in milliseconds.
+Use zero extra plies in that mode. The table gives all completed depths
+and the run in the middle of the depth ordering, breaking ties by node
+count. Omitting the clock retains the deterministic fixed-depth checks.
+
+See [the five-phase benchmark](../benchmarks/FIVE-PHASES.md) for the
+current search changes and measurements.
+
+### Original WASM migration
 
 Native perft matched the opening through depth five (4,865,609 leaves)
 and three special-move positions. Tests also compare 256 randomized attack

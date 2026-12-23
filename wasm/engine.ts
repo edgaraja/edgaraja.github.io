@@ -18,10 +18,19 @@ let best=0, answer=0, reply=0, deep=false
   store<u64>(c,load<u64>(c)^bit(s))
   store<i32>(b+256,key(b)^load<i32>(20480+4*(64*p+s)))
 }
+// White-relative tapered material and square values travel with the frame.
+@inline function adjust(b:i32,s:i32,p:i32,delta:i32):void {
+  let k=p&7,white=(p&24)==8,sign=white?delta:-delta
+  let addr=16384+4*(64*k+(s^(white?56:0)))
+  store<i32>(b+276,load<i32>(b+276)+sign*load<i16>(addr))
+  store<i32>(b+280,load<i32>(b+280)+sign*load<i16>(addr+2))
+  let weight=k==5?4:k==4?2:k==2 || k==3?1:0
+  store<i32>(b+284,load<i32>(b+284)+delta*weight)
+}
 function set(b:i32,s:i32,p:i32):void {
   let old=piece(b,s)&31
-  if(old) toggle(b,old,s)
-  if(p) toggle(b,p&31,s)
+  if(old){ toggle(b,old,s); adjust(b,s,old,-1) }
+  if(p){ toggle(b,p&31,s); adjust(b,s,p,1) }
   store<u8>(b+s,p)
 }
 @inline function king(b:i32,c:i32):i32 { return i32(ctz(bits(b,c+6))) }
@@ -44,8 +53,8 @@ function rights(b:i32):i32 {
 // Move encoding matches rootMoveKey. EP stores the empty destination.
 function make(b:i32,c:i32,m:i32):bool {
   let f=m>>9,t=(m>>3)&63,p=piece(b,f),k=p&7,n=b+4096
-  memory.copy(n,b,264)
-  store<i32>(n+264,load<i32>(b+264))
+  memory.copy(n,b,268)
+  memory.copy(n+276,b+276,12)
   set(n,f,0)
   if(k==1 && t==load<i32>(b+260)) set(n,t^(8),0)
   if(k==6 && abs(t-f)==2){
@@ -69,6 +78,7 @@ function make(b:i32,c:i32,m:i32):bool {
     }
   }
   store<i32>(n+260,ep)
+  store<i32>(n+292,t)
   return true
 }
 @inline function hash(b:i32):i32 {
@@ -120,9 +130,14 @@ export function perft(b:i32,c:i32,d:i32):i64 {
     if(make(b,c,load<i32>(i))) count+=perft(b+4096,24-c,d-1)
   return count
 }
+@inline function distance(a:i32,b:i32):i32 {
+  return max(abs((a&7)-(b&7)),abs((a>>3)-(b>>3)))
+}
 // Taper the original piece-square tables by remaining material.
 function evaluate(b:i32,c:i32):i32 {
-  let mg=0,eg=0,phase=0,o=occ(b),side=0
+  let perspective=c==8?1:-1
+  let mg=perspective*load<i32>(b+276),eg=perspective*load<i32>(b+280)
+  let phase=load<i32>(b+284),o=occ(b),side=0
   for(let color=8;color<=16;color+=8){
     let sign=color==c?1:-1, own=bits(b,color), enemy=24-color
     let pawns=bits(b,color+1), other=bits(b,enemy+1)
@@ -132,47 +147,110 @@ function evaluate(b:i32,c:i32):i32 {
       scan&=scan-1
     }
     if(popcnt(bits(b,color+3))>=2) side+=sign*32
-    let ring=table(3,king(b,enemy))
+    let us=king(b,color),them=king(b,enemy),ring=table(3,them)
+    let attackers=0,pressure=0
     let src=own
     while(src){
       let s=i32(ctz(src)), k=piece(b,s)&7
       src&=src-1
-      let idx=16384+4*(64*k+(s^(color==8?56:0)))
-      mg+=sign*load<i16>(idx)
-      eg+=sign*load<i16>(idx+2)
       let file=u64(0x0101010101010101)<<(s&7)
       if(k==1){
         let adj=((s&7)?file>>1:u64(0))|((s&7)<7?file<<1:u64(0))
         if(!(pawns&adj)) side-=sign*12
         if(pawns&file&~bit(s)) side-=sign*8
         let rank=(s^(color==8?0:56))>>3
+        let supported=(table(color==8?0:1,s)&pawns)!=0
+        if(supported) side+=sign*(3+rank)
         let front=color==8?u64(-1)<<((rank+1)*8):u64(-1)>>((rank+1)*8)
         if(!(other&front&(file|adj))){
           mg+=sign*rank*rank
           eg+=sign*rank*rank*3
+          let push=s+(color==8?8:-8)
+          eg+=sign*rank*(distance(them,push)-distance(us,push))
+          if(!(o&bit(push))) eg+=sign*rank*2
         }
       }else if(k<6){
-        phase+=k==5?4:k==4?2:1
         let moves=targets(s,k,o)&~own
         side+=sign*(i32(popcnt(moves&~danger))-(k<=3?4:7))*(k<=3?4:k==4?2:1)
-        mg+=sign*i32(popcnt(moves&ring))*9
+        let hits=i32(popcnt(moves&ring))
+        if(hits){ attackers++; pressure+=hits*(k==5?4:k==4?3:2) }
+        mg+=sign*hits*7
+        // A pawn-supported minor on a square enemy pawns cannot attack.
+        if(k<=3 && !(danger&bit(s)) && (table(color==8?0:1,s)&pawns)){
+          let advance=(s^(color==8?0:56))>>3
+          if(advance>=3 && advance<=5) side+=sign*(k==2?14:8)
+        }
+        let threats=moves&bits(b,enemy)&~danger&~other
+        if(threats) side+=sign*5
         if(k==4 && !(file&pawns)) side+=sign*((file&other)?10:20)
       }else{
-        mg+=sign*12*i32(popcnt(table(3,s)&pawns))
+        let shelter=table(3,s)&pawns
+        mg+=sign*12*i32(popcnt(shelter))
+        if(!(file&pawns)) mg-=sign*((file&other)?9:18)
       }
     }
+    if(attackers>=2) mg+=sign*min(75,pressure*attackers*2)
   }
   phase=min(24,phase)
   return side+(mg*phase+eg*(24-phase))/24+8
 }
-@inline function entry(h:i32):i32 { return TT+((h&262143)<<4) }
+// Two slots per bucket, preferring deeper and exact entries.
+@inline function quality(a:i32):i32 {
+  let d=i32(load<i16>(a+8))
+  return d && !load<i32>(a+12)?d+2:d
+}
+function entry(h:i32):i32 {
+  let a=TT+((h&131071)<<5)
+  if(load<i32>(a)==h) return a
+  if(load<i32>(a+16)==h) return a+16
+  return quality(a)<=quality(a+16)?a:a+16
+}
 @inline function history(c:i32,m:i32):i32 { return 32768+(c-8)*1024+(m>>3)*2 }
+// Destination-pair continuation history, separated by side. Root and
+// synthetic passes have no previous destination.
+@inline function continuation(c:i32,prev:i32,m:i32):i32 {
+  return 491520+(c-8)*1024+128*prev+2*((m>>3)&63)
+}
+@inline function value(k:i32):i32 {
+  return k==1?100:k==2?320:k==3?330:k==4?500:k==5?930:k==6?20000:0
+}
+// Least valuable attacker exchange on one square. Removing each source
+// exposes slider x-rays. Pins are approximate, so use only for ordering.
+function exchange(b:i32,t:i32,c:i32,o:u64,victim:i32):i32 {
+  let side=bits(b,c)&o
+  let candidates=(table(c==8?0:1,t)&bits(b,c+1))|(table(2,t)&bits(b,c+2))|
+    (table(3,t)&bits(b,c+6))|(sliders(t,0,o)&(bits(b,c+4)|bits(b,c+5)))|
+    (sliders(t,4,o)&(bits(b,c+3)|bits(b,c+5)))
+  candidates&=side
+  if(!candidates) return 0
+  for(let k=1;k<=6;k++){
+    let from=candidates&bits(b,c+k)
+    if(!from) continue
+    let promotes=k==1 && (t<8 || t>=56)
+    let cost=value(promotes?5:k)
+    let back=exchange(b,t,24-c,o&~(from&-from),cost)
+    return max(0,victim+(promotes?830:0)-back)
+  }
+  return 0
+}
+export function see(b:i32,c:i32,m:i32):i32 {
+  let f=m>>9,t=(m>>3)&63,k=piece(b,f)&7,o=occ(b)&~bit(f)
+  let gain=value(piece(b,t)&7)
+  if(k==1 && t==load<i32>(b+260)){ gain=100; o&=~bit(t^8) }
+  if(m&7){ k=m&7; gain+=value(k)-100 }
+  return gain-exchange(b,t,24-c,o,value(k))
+}
 function order(b:i32,c:i32,end:i32,pv:i32):void {
+  let prev=load<i32>(b+292)
   for(let i=b+512;i<end;i+=8){
     let m=load<i32>(i),v=piece(b,(m>>3)&63)&7,k=piece(b,m>>9)&7
     let score:i32=load<i16>(history(c,m))
-    if(v || (m&7)) score=50000+100*v-k+200*(m&7)
+    if(v || (m&7)){
+      score=50000+100*v-k+200*(m&7)
+      if(v && k>v && k<6 && !(m&7) && popcnt(occ(b))>=10 && see(b,c,m)<0) score-=60000
+    }
     else if(m==load<i32>(b+272)) score=40000
+    else if(prev>=0) score+=load<i16>(continuation(c,prev,m))
     if(m==pv) score=100000
     store<i32>(i+4,score)
   }
@@ -218,6 +296,8 @@ function search(b:i32,c:i32,d:i32,alpha:i32,beta:i32,ply:i32,passed:bool=false):
   // A shallow non-PV position comfortably above beta seldom needs
   // a full search. Keep sparse endings, checks and mate windows exact.
   let scout=beta==alpha+1 && abs(beta)<29000
+  // Reduce only unpromising scout nodes with no hash move to guide them.
+  if(deep && scout && ply && !pv && !check && d>=7 && popcnt(occ(b))>=12) d--
   if(deep && scout && !check && d>0 && d<=3 && popcnt(occ(b))>=12 &&
      popcnt(bits(b,c)&~bits(b,c+1))>=3 && evaluate(b,c)>=beta+130*d) return beta
   // Probe a pass only at non-PV nodes with enough material to avoid
@@ -226,33 +306,64 @@ function search(b:i32,c:i32,d:i32,alpha:i32,beta:i32,ply:i32,passed:bool=false):
      popcnt(bits(b,c)&~bits(b,c+1))>=3 && popcnt(occ(b))>=12 && evaluate(b,c)>=beta){
     let child=b+4096
     memory.copy(child,b,264)
+    memory.copy(child+276,b+276,12)
     store<i32>(child+256,key(b)^load<i32>(27048))
     store<i32>(child+260,-1)
     store<i32>(child+264,child)
+    store<i32>(child+288,1)
+    store<i32>(child+292,-1)
     let probe=-search(child,24-c,d-3-d/5,-beta,1-beta,ply+1,true)
     if(stopped) return 0
     if(probe>=beta && probe<29000) return beta
   }
+  let stand=0
   if(d<=0 && !check){
-    let stand=evaluate(b,c)
+    stand=evaluate(b,c)
     if(stand>=beta) return stand
     alpha=max(alpha,stand)
   }
   let end=generate(b,c,d<=0 && !check)
   order(b,c,end,ply?pv:best)
+  // Spend at most one extension per path. Verify a deep hash move by
+  // looking for a competitive alternative at reduced depth first.
+  let extended=load<i32>(b+288), singular=0
+  if(deep && !extended && ply && d>=8 && popcnt(occ(b))>=12 && pv && !check &&
+     load<i32>(slot)==h && load<i16>(slot+8)>=d-2 && load<i32>(slot+12)!=2){
+    let threshold=i32(load<i16>(slot+10))-3*d
+    if(abs(threshold)<28000){
+      singular=pv
+      for(let i=b+512;i<end;i+=8){
+        let other=load<i32>(i)
+        if(other==pv || !make(b,c,other)) continue
+        store<i32>(b+4096+288,1)
+        let alt=-search(b+4096,24-c,(d-1)/2,-threshold,1-threshold,ply+1)
+        if(stopped) return 0
+        if(alt>=threshold){ singular=0; break }
+      }
+    }
+  }
   let legal=0,move=0
   for(let i=b+512;i<end;i+=8){
     let m=pick(i,end)
     if(!ply && allowed && !load<u8>(458752+m)) continue
     if(!make(b,c,m)) continue
+    // Skip captures that cannot bridge the gap, except checks, EP,
+    // promotions, evasions and sparse positions with conversion tactics.
+    if(d<=0 && !check && !(m&7) && popcnt(occ(b))>=10){
+      let victim=piece(b,(m>>3)&63)&7
+      if(victim && stand+value(victim)+200<alpha &&
+         !attacked(b+4096,king(b+4096,24-c),c)) continue
+    }
     let quiet=!(m&7) && !piece(b,(m>>3)&63) && ((m>>3)&63)!=load<i32>(b+260)
-    let depth=d-1,score=0
+    let extend=m==singular || (deep && !extended && check && d>=3 && popcnt(occ(b))>=12 && !scout && ply>0)
+    store<i32>(b+4096+288,extended|i32(extend))
+    let depth=d-1+i32(extend),score=0
     if(legal++==0){
       score=-search(b+4096,24-c,depth,-beta,-alpha,ply+1)
     }else{
       // Reduce late quiet alternatives more aggressively at scout nodes.
       // Any improvement must survive a full-depth re-search.
-      let cut=d>=3 && legal>(deep?3:4) && quiet && !check && (!deep || m!=load<i32>(b+272)) &&
+      let cut=!extend && d>=3 && legal>(deep?3:4) && quiet && !check && (!deep || m!=load<i32>(b+272)) &&
         !attacked(b+4096,king(b+4096,24-c),c)
       let reduction=0
       if(cut && !deep) reduction=legal>10 && d>=5?2:1
@@ -280,6 +391,11 @@ function search(b:i32,c:i32,d:i32,alpha:i32,beta:i32,ply:i32,passed:bool=false):
           store<i32>(b+272,m)
           let a=history(c,m)
           store<i16>(a,min(30000,load<i16>(a)+d*d))
+          let prev=load<i32>(b+292)
+          if(prev>=0){
+            let addr=continuation(c,prev,m)
+            store<i16>(addr,min(6000,load<i16>(addr)+d*d))
+          }
         }
         break
       }
@@ -287,6 +403,8 @@ function search(b:i32,c:i32,d:i32,alpha:i32,beta:i32,ply:i32,passed:bool=false):
   }
   if(!legal && (check || d>0)) return check?ply-MATE:0
   if(d>0 && (move || (d>=4 && popcnt(occ(b))>=12))){
+    slot=entry(h)
+    if(load<i32>(slot)==h && load<i16>(slot+8)>d && (!move || alpha>=beta)) return alpha
     store<i32>(slot,h); store<i32>(slot+4,move)
     store<i16>(slot+8,d)
     store<i16>(slot+10,alpha>29000?alpha+ply:alpha< -29000?alpha-ply:alpha)
@@ -296,34 +414,46 @@ function search(b:i32,c:i32,d:i32,alpha:i32,beta:i32,ply:i32,passed:bool=false):
 }
 export function init(c:i32,ep:i32,count:i32,subset:i32):void {
   memory.fill(ROOT+64,0,200)
+  memory.fill(ROOT+276,0,12)
   for(let s=0;s<64;s++){
     let p=piece(ROOT,s)&31
-    if(p) toggle(ROOT,p,s)
+    if(p){ toggle(ROOT,p,s); adjust(ROOT,s,p,1) }
   }
   store<i32>(ROOT+256,key(ROOT)^rights(ROOT)^(c==16?load<i32>(27048):0))
   store<i32>(ROOT+260,ep)
   store<i32>(ROOT+264,ROOT)
+  store<i32>(ROOT+288,0)
+  store<i32>(ROOT+292,-1)
+  memory.fill(491520,0,16384)
   prior=count; allowed=subset; best=0; nodes=0
   memory.fill(32768,0,16384)
   memory.fill(TT,0,4194304)
   for(let i=0;i<96;i++) store<i32>(ROOT+i*4096+272,0)
 }
 export function iterate(c:i32,d:i32,deadline:f64):i32 {
+  return iterateBound(c,d,deadline,-31000)
+}
+// A trailing worker needs an exact result only above the shared floor.
+// -1 reports an upper bound, 0 an interruption, and a positive ID a move.
+export function iterateBound(c:i32,d:i32,deadline:f64,floor:i32):i32 {
   limit=deadline; stopped=false; answer=0; reply=0
   // Start near the last completed score, retrying outside the window
   // before exposing a move or score to the coordinator.
   let center=load<i32>(30004)
   deep=d>=8
   let narrow=deep && best!=0 && abs(center)<29000
-  let lo=narrow?center-32:-31000, hi=narrow?center+32:31000
+  let lo=narrow?max(floor,center-32):floor
+  let hi=narrow?max(lo+32,center+32):31000
   let score=search(ROOT,c,d,lo,hi,0)
-  if(!stopped && (score<=lo || score>=hi)){
+  if(!stopped && ((score<=lo && lo>floor) || score>=hi)){
     if(answer) best=answer
     answer=0; reply=0
-    score=search(ROOT,c,d,-31000,31000,0)
+    score=search(ROOT,c,d,floor,31000,0)
   }
   store<i32>(30000,nodes)
-  if(stopped || !answer) return 0
+  if(stopped) return 0
+  if(score<=floor && floor> -31000) return -1
+  if(!answer) return 0
   best=answer
   store<i32>(30004,score); store<i32>(30008,reply)
   return best

@@ -2309,18 +2309,23 @@ function* wasmIterations(options, start, hardDeadline) {
         floor=message.floor ?? null;
     }
     for (let depth=1;best && depth<=(options.maxDepth ?? 40) && Date.now()<searchDeadline;depth++) {
-        const id=api.iterate(whiteToMove?White:Black,depth,searchDeadline);
+        const color=whiteToMove?White:Black;
+        // Worker scores use pawns, native search uses integer centipawns.
+        const bound=floor===null ? -31000 : Math.floor(floor*100+1e-8);
+        let id=api.iterateBound(color,depth,searchDeadline,bound);
         lastSearchNodes=output[0];
+        if (id===-1) {
+            const msg=yield {depth,upper:floor,nodes:lastSearchNodes};
+            resume(msg);
+            if (!msg?.retry) continue;
+            id=api.iterate(color,depth,searchDeadline);
+            lastSearchNodes=output[0];
+        }
         if (!id) break;
         const move=moves.find(m=>rootMoveKey(m)===id);
         if (!move) throw Error("WASM returned an unknown root move");
         const raw=output[1];
         const score=Math.abs(raw)>29000 ? Math.sign(raw)*(MATE_SCORE-30000+Math.abs(raw)) : raw/100;
-        if (floor!==null && score<=floor) {
-            const msg=yield {depth,upper:floor,nodes:lastSearchNodes};
-            resume(msg);
-            if (!msg?.retry) continue;
-        }
         const previous=whiteToMove?lastSearchScore:-lastSearchScore;
         if (!options.rootMoveSubset && depth>=AI_EXTEND_MIN_DEPTH && (best!==move || score<previous-0.4))
             searchDeadline=Math.max(searchDeadline,Math.min(hardDeadline,Date.now()+AI_BASE_TIME_MS*0.6));

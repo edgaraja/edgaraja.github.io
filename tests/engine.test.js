@@ -158,6 +158,7 @@ check("a worker reopens its current depth after a failed floor probe", `
     assert.equal(bound.move, undefined);
     const exact = search.next({ deadline: Infinity, retry: true }).value;
     assert.equal(exact.depth, 4);
+    assert.ok(exact.nodes > bound.nodes);
     assert.ok(exact.move && exact.score < bound.upper);
     assert.ok(search.next().done);
 `);
