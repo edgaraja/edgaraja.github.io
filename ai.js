@@ -2014,6 +2014,8 @@ function* searchIterations(options) {
     searchAborted = false;
     resetSearchState();
 
+    if (attackEngine?.api) return yield* wasmIterations(options, searchStartTime, hardDeadline);
+
     // Computed once here (the root position doesn't change across
     // iterative-deepening passes) rather than being rederived from scratch
     // at every node below — see updateHashForMove.
@@ -2266,4 +2268,70 @@ async function AivsAi() {
         await playAiTurn();
         if (!gameOver) await sleep(10);
     }
+}
+
+function prepareWasmSearch(moves) {
+    const api = attackEngine.api, buffer = api.memory.buffer;
+    const pst = new Int16Array(buffer, 16384, 896);
+    const material = [0,100,320,330,500,930,0];
+    for (let k=1;k<=6;k++) for (let s=0;s<64;s++) {
+        const i = (64*k+s)*2;
+        pst[i] = material[k]+orderingTables[k][s];
+        pst[i+1] = material[k]+endgameTables[k][s];
+    }
+    const keys = new Uint32Array(buffer,20480,1536);
+    for (let p=9;p<=22;p++) if (p&7 && (p&7)<=6 && (p&24)!==0)
+        for (let s=0;s<64;s++) keys[64*p+s]=zobristPieces[s][pieceIndex(p)];
+    new Uint32Array(buffer,27000,13).set([...castleKeys,...epKeys,zobristBlackToMove]);
+    const history = new Uint32Array(buffer,28000,500);
+    let count=0;
+    for (const [hash,n] of positionHistory) {
+        for (let j=0;j<Math.min(2,n) && count<history.length;j++) history[count++]=hash;
+    }
+    new Uint8Array(buffer,65536,64).set(boardPosition.slice(0,64));
+    const allowed = new Uint8Array(buffer,458752,32768);
+    allowed.fill(0);
+    for (const m of moves) allowed[rootMoveKey(m)] = 1;
+    const ep = enPassantHash(boardPosition,whiteToMove,lastMove) ? (lastMove.pos+lastMove.posTo)/2 : -1;
+    api.init(whiteToMove?White:Black,ep,count,1);
+    return api;
+}
+
+function* wasmIterations(options, start, hardDeadline) {
+    const moves = options.rootMoveSubset || getAllMoves(whiteToMove,boardPosition,lastMove,WhiteKingPos,BlackKingPos);
+    const api = prepareWasmSearch(moves);
+    const output = new Int32Array(api.memory.buffer,30000,3);
+    let best=moves[0] || null, floor=null;
+    lastSearchNodes=0;
+    function resume(message) {
+        if (message == null) return;
+        searchDeadline=Math.min(hardDeadline,message.deadline ?? message);
+        floor=message.floor ?? null;
+    }
+    for (let depth=1;best && depth<=(options.maxDepth ?? 40) && Date.now()<searchDeadline;depth++) {
+        const id=api.iterate(whiteToMove?White:Black,depth,searchDeadline);
+        lastSearchNodes=output[0];
+        if (!id) break;
+        const move=moves.find(m=>rootMoveKey(m)===id);
+        if (!move) throw Error("WASM returned an unknown root move");
+        const raw=output[1];
+        const score=Math.abs(raw)>29000 ? Math.sign(raw)*(MATE_SCORE-30000+Math.abs(raw)) : raw/100;
+        if (floor!==null && score<=floor) {
+            const msg=yield {depth,upper:floor,nodes:lastSearchNodes};
+            resume(msg);
+            if (!msg?.retry) continue;
+        }
+        const previous=whiteToMove?lastSearchScore:-lastSearchScore;
+        if (!options.rootMoveSubset && depth>=AI_EXTEND_MIN_DEPTH && (best!==move || score<previous-0.4))
+            searchDeadline=Math.max(searchDeadline,Math.min(hardDeadline,Date.now()+AI_BASE_TIME_MS*0.6));
+        best=move;
+        lastSearchDepth=depth;
+        lastSearchScore=whiteToMove?score:-score;
+        resume(yield {depth,score:lastSearchScore,move,nodes:lastSearchNodes,
+            timeMs:Date.now()-start,replyKey:output[2]});
+        if (score>MATE_THRESHOLD || (!options.rootMoveSubset && moves.length===1)) break;
+    }
+    lastSearchTimeMs=Date.now()-start;
+    updateSearchInfo();
+    return best;
 }

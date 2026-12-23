@@ -19,6 +19,14 @@ function advance(message) {
 function predictedReply(info) {
     if (info.depth < 5) return null;
     const child = moveToBoard(info.move, boardPosition);
+    if (info.replyKey !== undefined) {
+        if (!info.replyKey) return null;
+        const king = (info.move.piece & 7) === King;
+        return getAllMoves(!whiteToMove, child, info.move,
+            king && whiteToMove ? info.move.posTo : WhiteKingPos,
+            king && !whiteToMove ? info.move.posTo : BlackKingPos)
+            .find(m => rootMoveKey(m) === info.replyKey) || null;
+    }
     const hash = computeHash(child, !whiteToMove, info.move);
     const entry = transpositionTable[hash & TT_MASK];
     if (!entry || entry[0] !== hash || entry[1] < info.depth - 1 || entry[3] !== TT_EXACT) return null;
