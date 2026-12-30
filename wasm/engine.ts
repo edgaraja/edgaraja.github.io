@@ -391,8 +391,10 @@ function draw(b:i32,h:i32):bool {
   let count=0
   // Positions before a synthetic pass cannot be reached by legal repetition.
   let barrier=load<i32>(b+264)
+  // Either side could repeat again, so one repetition after the root is
+  // already a draw. This finds perpetual checks at half the depth.
   for(let a=b-8192;a>barrier;a-=8192)
-    if(hash(a)==h && ++count==2) return true
+    if(hash(a)==h) return true
   if(barrier==ROOT && load<u8>(507904+(h&16383))){
     for(let j=0;j<prior;j++)
       if(load<i32>(28000+j*4)==h && ++count==2) return true

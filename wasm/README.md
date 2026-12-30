@@ -39,6 +39,12 @@ and, for the first network, also the [TCEC archive](https://github.com/TCEC-Ches
 +135 Elo at 400 ms per move over the same engine without it (200 games). The
 second added +43 Elo at 100 ms per move (1,200 games).
 
+## Repetition
+
+A position that repeats once inside the current search scores as a draw. Positions
+from the game itself need two earlier occurrences. This finds perpetual checks
+sooner. It scored +19 Elo over 1,400 offline games.
+
 ## Execution
 
 - ai.js prepares the board, legal root move IDs, piece-square tables,
