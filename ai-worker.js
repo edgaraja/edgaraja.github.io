@@ -40,6 +40,11 @@ onmessage = function ({ data }) {
         return;
     }
 
+    // A new game or an unrelated replay must start with a cold table.
+    globalThis.searchExchange = data.exchange;
+    data.reuse = !!data.rootMoveSubset && positionHistory.size > 0 &&
+        data.positionHistory.size > positionHistory.size &&
+        [...positionHistory].every(([key,n]) => data.positionHistory.get(key) >= n);
     boardPosition = data.boardPosition;
     whiteToMove = data.whiteToMove;
     lastMove = data.lastMove;

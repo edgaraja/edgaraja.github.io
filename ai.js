@@ -1862,8 +1862,23 @@ function bookKey(boardPos, WTM) {
     return boardToText(boardPos) + (WTM ? "w" : "b");
 }
 
+// Prefer established central and flank openings. Keep the other lines
+// available when the opponent chooses them or transposes into them.
+const preferredContinuations = new Map([
+    ["", "e2e4 d2d4 c2c4 g1f3"],
+    ["e2e4", "e7e5 c7c5 e7e6 c7c6"],
+    ["d2d4", "d7d5 g8f6"],
+    ["e2e4 e7e5", "g1f3 b1c3"],
+    ["e2e4 c7c5", "g1f3 b1c3 c2c3"],
+    ["e2e4 e7e5 g1f3", "b8c6 g8f6"],
+    ["e2e4 e7e5 f2f4", "e5f4 d7d5"],
+    ["d2d4 g8f6 c2c4", "g7g6 e7e6"],
+    ["e2e4 e7e5 g1f3 b8c6 f1c4 g8f6 f3g5 d7d5 e4d5", "c6a5"]
+]);
+
 function compileOpeningBook() {
     openingBook.clear();
+    const priorities = new Map();
     for (const line of openingBookLines) {
         const moves = line.split(" ").map((m) => ({
             from: sqFromAlgebraic(m.slice(0, 2)),
@@ -1876,6 +1891,8 @@ function compileOpeningBook() {
         let WKPos = WhiteKingPos;
         let BKPos = BlackKingPos;
 
+        const tokens = line.split(" ");
+        let ply = 0;
         for (const { from, to } of moves) {
             const legalMoves = getAllMoves(WTM, boardPos, lm, WKPos, BKPos);
             const match = legalMoves.find((mv) => mv.pos === from && mv.posTo === to && !mv.isPromoted);
@@ -1885,6 +1902,8 @@ function compileOpeningBook() {
             }
 
             const key = bookKey(boardPos, WTM);
+            const preferred = preferredContinuations.get(tokens.slice(0,ply++).join(" "));
+            if (preferred) priorities.set(key,preferred.split(" "));
             if (!openingBook.has(key)) openingBook.set(key, []);
             const candidates = openingBook.get(key);
             if (!candidates.some((c) => c.from === from && c.to === to)) candidates.push({ from, to });
@@ -1897,6 +1916,11 @@ function compileOpeningBook() {
             lm = match;
             WTM = !WTM;
         }
+    }
+    // Filter once per position after collecting all transpositions.
+    for (const [key, allowed] of priorities) {
+        const choices = openingBook.get(key).filter(m=>allowed.includes(sqName(m.from)+sqName(m.to)));
+        if (choices.length) openingBook.set(key,choices);
     }
 }
 
@@ -2273,7 +2297,7 @@ async function AivsAi() {
     }
 }
 
-function prepareWasmSearch(moves) {
+function prepareWasmSearch(moves, reuse=false) {
     const api = attackEngine.api, buffer = api.memory.buffer;
     const pst = new Int16Array(buffer, 16384, 896);
     const material = [0,100,320,330,500,930,0];
@@ -2296,14 +2320,20 @@ function prepareWasmSearch(moves) {
     allowed.fill(0);
     for (const m of moves) allowed[rootMoveKey(m)] = 1;
     const ep = enPassantHash(boardPosition,whiteToMove,lastMove) ? (lastMove.pos+lastMove.posTo)/2 : -1;
+    if (!reuse) api.clearSearch();
     api.init(whiteToMove?White:Black,ep,count,1);
     return api;
 }
 
 function* wasmIterations(options, start, hardDeadline) {
     let moves = options.rootMoveSubset || getAllMoves(whiteToMove,boardPosition,lastMove,WhiteKingPos,BlackKingPos);
-    const api = prepareWasmSearch(moves);
+    const api = prepareWasmSearch(moves, options.reuse);
     const output = new Int32Array(api.memory.buffer,30000,3);
+    const costs = depth => {
+        if (depth<5 || !options.coordinated || options.lane) return;
+        const count = new Uint32Array(api.memory.buffer,30012,1)[0];
+        return new Uint32Array(api.memory.buffer,30016,2*count).slice();
+    };
     let best=moves[0] || null, floor=null, hint=0;
     lastSearchNodes=0;
     function resume(message) {
@@ -2326,7 +2356,7 @@ function* wasmIterations(options, start, hardDeadline) {
         let id=api.iterateBound(color,depth,searchDeadline,bound);
         lastSearchNodes=output[0];
         if (id===-1) {
-            const msg=yield {depth,upper:floor,nodes:lastSearchNodes,canRebalance:true};
+            const msg=yield {depth,upper:floor,nodes:lastSearchNodes,costs:costs(depth),canRebalance:true};
             resume(msg);
             if (!msg?.retry) continue;
             id=api.iterate(color,depth,searchDeadline);
@@ -2343,7 +2373,7 @@ function* wasmIterations(options, start, hardDeadline) {
         best=move;
         lastSearchDepth=depth;
         lastSearchScore=whiteToMove?score:-score;
-        resume(yield {depth,score:lastSearchScore,move,nodes:lastSearchNodes,canRebalance:true,
+        resume(yield {depth,score:lastSearchScore,move,nodes:lastSearchNodes,costs:costs(depth),canRebalance:true,
             timeMs:Date.now()-start,replyKey:output[2]});
         if (score>MATE_THRESHOLD || (!options.rootMoveSubset && moves.length===1)) break;
     }

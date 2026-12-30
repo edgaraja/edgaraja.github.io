@@ -2,7 +2,8 @@
 
 The browser and the Node adapters load the same embedded module from
 `bitboard.js`. The module is built from AssemblyScript. Each instance has
-5 MiB of independent linear memory. GitHub Pages needs no extra headers,
+about 5.2 MiB of independent linear memory. It uses WebAssembly SIMD. Browsers
+without it fall back to the JavaScript search. GitHub Pages needs no extra headers,
 remote runtime, separate binary download or installation on a visitor's device.
 
 ## Build and verify
@@ -24,6 +25,19 @@ node benchmarks/elo-test.js --validation --levels 2000,2200 --pairs 4 --ms 100
 
 Include the regenerated bitboard.js when publishing changes to the AssemblyScript
 sources. The replay requires local Chrome. Set CHROME_PATH if necessary.
+
+## Neural evaluation
+
+Two small networks adjust the handcrafted score, one for positions with 12 or
+more pieces at 50% strength and one for 4 to 11 pieces at 45%. Each has 768
+inputs, 32 units per color and four output heads chosen by piece count. The
+weights are embedded in bitboard.js. Nothing else is downloaded.
+
+They were trained on the CC0 [Lichess evaluation export](https://database.lichess.org/)
+and, for the first network, also the [TCEC archive](https://github.com/TCEC-Chess/tcecgames)
+(CC BY-SA 3.0). In offline matches on one thread, the first network scored
++135 Elo at 400 ms per move over the same engine without it (200 games). The
+second added +43 Elo at 100 ms per move (1,200 games).
 
 ## Execution
 

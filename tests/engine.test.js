@@ -176,7 +176,9 @@ test("balancing transfers one alternative without dropping the principal move", 
         const moves = getAllMoves(true,boardPosition,lastMove,WhiteKingPos,BlackKingPos);
         const sets = [moves.slice(0,4),moves.slice(4)];
         const ticks = [6000,2500].map((nodes,i)=>({
-            depth:6,nodes,canRebalance:true,move:sets[i].at(-1)
+            depth:6,nodes,canRebalance:true,move:sets[i].at(-1),
+            // Measured nodes per root move decide which alternative to transfer.
+            costs:sets[i].flatMap(m=>[rootMoveKey(m),nodes/sets[i].length])
         }));
         assert.equal(balanceRootMoves(sets,ticks,[4500,1000]),false);
         assert.equal(balanceRootMoves(sets,ticks,[1000,2000]),true);

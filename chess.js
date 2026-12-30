@@ -1407,15 +1407,23 @@ function searchTiming(history, baseMs, maxMs, prediction) {
     const agrees = entry => moveEquals(entry.move, move) && Math.abs(entry.score - score) <= 0.30;
     const predicted = prediction && moveEquals(prediction.reply, move) &&
         Math.abs(prediction.score - score) <= 0.35 && prediction.depth >= depth;
+    // A close rival from another worker merits more time, even if the
+    // leading move stayed the same. Bounds alone do not prove a close race.
+    const close = current.close && previous.close;
     const stable = agrees(previous) && (predicted || (depth >= 6 && agrees(earlier)));
     const duration = elapsed - previous.elapsed;
     const growth = duration / Math.max(1, previous.elapsed - earlier.elapsed);
     const nextMs = duration * Math.max(1.5, Math.min(5, growth));
-    if (stable && elapsed >= baseMs * (predicted ? 0.12 : 0.25)) {
+    // In Blitz verify a recent change of leader or a close race for
+    // two additional iterations. Keep the original short-clock policy.
+    const verify = baseMs >= 1500 && history.length >= 5 &&
+        (close || !history.slice(-5).every(agrees));
+    if (!verify && stable && elapsed >= baseMs * (close ? 0.50 : predicted ? 0.12 : 0.25)) {
         return { stop: predicted ? "prediction confirmed" : "stable" };
     }
     const unsettled = !moveEquals(move, previous.move) || Math.abs(score - previous.score) > 0.4;
-    const budget = unsettled && elapsed + nextMs >= baseMs ? maxMs : baseMs;
+    const budget = unsettled && elapsed + nextMs >= baseMs ? maxMs :
+        verify ? Math.min(maxMs, Math.round(baseMs * 1.35)) : baseMs;
     if (elapsed >= budget) return { stop: "budget" };
     // Avoid an iteration unlikely to finish. A short, noisy timing sample
     // alone must never end a search in the first half of its budget.
@@ -1439,14 +1447,24 @@ function workerStep(index, message) {
 
 // Every lane covers every legal move, so completed depths are comparable
 // without a barrier. Never combine a partial score with a completed one.
-async function independentSearch(moves, count, started, deadline) {
+async function independentSearch(moves, count, started, deadline, base = 0, prediction = null) {
+    const exchange = typeof SharedArrayBuffer === "function" ?
+        new Int32Array(new SharedArrayBuffer(32769 * 4)) : null;
+    const history = [];
+    let reason = "deadline";
+    let finish = base ? started + base : deadline;
+    function setFinish(time) {
+        finish = Math.min(deadline,time);
+        if (exchange) Atomics.store(exchange,32768,finish);
+    }
+    setFinish(finish);
     const nodes = new Array(count).fill(0);
     const completed = new Array(count);
     let leader = null;
     const total = () => nodes.reduce((sum,n) => sum+n,0);
     async function run(lane) {
         let message = { boardPosition, whiteToMove, lastMove, WhiteKingPos, BlackKingPos,
-            pieceCount, positionHistory, rootMoveSubset:moves, deadline, hardDeadline:deadline, lane };
+            pieceCount, positionHistory, rootMoveSubset:moves, deadline, hardDeadline:deadline, lane, exchange };
         try {
             while (true) {
                 const tick = await workerStep(lane,message);
@@ -1456,8 +1474,18 @@ async function independentSearch(moves, count, started, deadline) {
                 if (!leader || tick.depth > leader.depth) {
                     leader = tick;
                     renderEngineLiveInfo(tick,total());
+                    if (base && Date.now() < finish) {
+                        const close = completed.some(t => t !== tick && t.depth >= tick.depth-1 &&
+                            !moveEquals(t.move,tick.move));
+                        history.push({...tick, close, elapsed:Date.now()-started});
+                        const decision = searchTiming(history,base,deadline-started,prediction);
+                        if (decision.stop) {
+                            reason = decision.stop;
+                            setFinish(Date.now());
+                        } else setFinish(started + decision.deadline);
+                    }
                 }
-                if (Date.now()>=deadline || Math.abs(tick.score)>MATE_THRESHOLD || tick.depth>=40) break;
+                if (Date.now()>=finish || Math.abs(tick.score)>MATE_THRESHOLD || tick.depth>=40) break;
                 message = { type:"continue", deadline,
                     hint:lane && leader.depth>tick.depth ? rootMoveKey(leader.move) : 0 };
             }
@@ -1478,7 +1506,7 @@ async function independentSearch(moves, count, started, deadline) {
     const winner = results[0];
     return { move:winner?.move || moves[0], lastSearchDepth:winner?.depth || 0,
         lastSearchScore:winner?.score ?? null, lastSearchNodes:total(),
-        lastSearchTimeMs:Date.now()-started, reason:winner && mate(winner) ? "mate" : "deadline" };
+        lastSearchTimeMs:Date.now()-started, reason:winner && mate(winner) ? "mate" : reason };
 }
 
 // In split searches keep each worker's principal move and its warm table.
@@ -1490,9 +1518,20 @@ function balanceRootMoves(subsets, ticks, previousNodes) {
     const fast=loads.indexOf(Math.min(...loads));
     if (loads[slow]<2048 || loads[slow]<=2*loads[fast] || subsets[slow].length<=1) return false;
     const from=subsets[slow];
-    const index=from.length-1;
-    const keep=ticks[slow].move;
-    const pick=keep && moveEquals(from[index],keep) ? index-1 : index;
+    const {move:keep,costs}=ticks[slow];
+    if (!costs) return false;
+    // Keep the best line local. Move the alternative whose measured cost
+    // comes closest to eliminating half the gap without reversing the skew.
+    let pick=-1, gap=loads[slow]-loads[fast], residual=gap;
+    for (let j=0;j<costs.length;j+=2) {
+        const delta=Math.abs(gap-2*costs[j+1]);
+        if (delta>=residual) continue;
+        const i=from.findIndex(m=>rootMoveKey(m)===costs[j]);
+        if (i<0 || (keep && moveEquals(from[i],keep))) continue;
+        pick=i;
+        residual=delta;
+    }
+    if (pick<0 || residual>gap*0.9) return false;
     subsets[fast].push(from.splice(pick,1)[0]);
     return true;
 }
@@ -1513,6 +1552,11 @@ async function requestAiMove(prediction = null) {
     if (hint > 0) moves.unshift(moves.splice(hint, 1)[0]);
     const count = Math.min(moves.length, aiWorkerPool.length);
     if (!count) throw Error("No search workers available");
+    if (adaptive && AI_BASE_TIME_MS >= 1500 && count > 1 &&
+        typeof SharedArrayBuffer === "function" && attackEngine?.api.searchLane) {
+        const start = Date.now();
+        return independentSearch(moves,count,start,start+AI_MAX_TIME_MS,AI_BASE_TIME_MS,prediction);
+    }
     if (!adaptive && AI_BASE_TIME_MS>=250 && count>1 && attackEngine?.api.searchLane) {
         const start = Date.now();
         return independentSearch(moves,count,start,start+AI_BASE_TIME_MS);
@@ -1558,7 +1602,8 @@ async function requestAiMove(prediction = null) {
             best = { move: leader.move, lastSearchDepth: leader.depth, lastSearchScore: leader.score,
                 lastSearchNodes: nodes, lastSearchTimeMs: elapsed };
             renderEngineLiveInfo(leader, nodes);
-            history.push({ ...leader, elapsed });
+            const close=ticks.some(t=>t!==leader && t.move && Math.abs(t.score-leader.score)<=0.12);
+            history.push({ ...leader, elapsed, close });
             repartition = balanceRootMoves(subsets,ticks,previousNodes);
             previousNodes = ticks.map(t=>t.nodes);
             if (!adaptive) {

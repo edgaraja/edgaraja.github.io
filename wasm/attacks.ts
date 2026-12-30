@@ -7,7 +7,10 @@
 }
 @inline function ray(s:i32,d:i32,occ:u64):u64 {
   let line=table(4+d,s), blockers=line & occ
-  return blockers ? line ^ table(4+d,first(blockers,d)) : line
+  // The outer corner is an empty continuation for every ray of this sign.
+  // Including it as a sentinel removes the data-dependent branch.
+  let sentinel=(d&1)?u64(1):(u64(1)<<63)
+  return line ^ table(4+d,first(blockers|sentinel,d))
 }
 @inline export function sliders(s:i32,d:i32,occ:u64):u64 {
   return ray(s,d,occ)|ray(s,d+1,occ)|ray(s,d+2,occ)|ray(s,d+3,occ)
